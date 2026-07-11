@@ -4,6 +4,10 @@ Read-only Azure ARM tooling in Perl: OAuth login, list subscriptions, list/get/c
 
 **READ-ONLY.** This tool only GETs Azure Resource Manager data. It never creates, updates, or deletes resources.
 
+## License
+
+ISC-style terms: see `LICENSE`. The same copyright and permission notice must appear at the top of every Perl file (`bin/`, `lib/`, `t/`). New code should copy the header from `bin/azcli` or `AGENTS.md`; `t/license.t` enforces this.
+
 ## Quick start
 
 ```bash
