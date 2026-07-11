@@ -1,0 +1,67 @@
+use strict;
+use warnings;
+use LWP::UserAgent;
+use HTTP::Request::Common;
+use JSON;
+
+# Prototype only — prefer bin/azcli. Placeholders; set real IDs via env or conf.
+my $tenant_id = $ENV{AZCLI_TENANT} // 'YOUR-TENANT-ID';
+my $client_id = $ENV{AZCLI_CLIENT_ID} // 'your-client-id';
+my $client_secret = $ENV{AZCLI_CLIENT_SECRET} // 'your-client-secret';
+my $subscription_id = $ENV{AZCLI_SUB} // 'YOUR-SUBSCRIPTION-ID';
+
+my $resource_group = 'your-resource-group';
+my $nsg_name = 'your-nsg-name';
+
+my $access_token = Azure::Auth->get_access_token($tenant_id, $client_id, $client_secret);
+my $nsg_json = Azure::Network->get_nsg_details($subscription_id, $resource_group, $nsg_name, $access_token);
+print $nsg_json;
+
+package Azure::Auth;
+
+use strict;
+use warnings;
+use LWP::UserAgent;
+use HTTP::Request::Common;
+use JSON;
+
+sub get_access_token {
+    my ($class, $tenant_id, $client_id, $client_secret) = @_;
+    my $ua = LWP::UserAgent->new;
+    my $url = "https://login.microsoftonline.com/$tenant_id/oauth2/v2.0/token";
+    my $response = $ua->post($url, {
+        grant_type    => 'client_credentials',
+        client_id     => $client_id,
+        client_secret => $client_secret,
+        scope         => 'https://management.azure.com/.default',
+    });
+    if ($response->is_success) {
+        my $data = decode_json($response->content);
+        return $data->{access_token};
+    } else {
+        die "Failed to get access token: " . $response->status_line;
+    }
+}
+
+package Azure::Network;
+
+use strict;
+use warnings;
+use LWP::UserAgent;
+use HTTP::Request;
+
+sub get_nsg_details {
+    my ($class, $subscription_id, $resource_group, $nsg_name, $access_token) = @_;
+    my $ua = LWP::UserAgent->new;
+    my $url = "https://management.azure.com/subscriptions/$subscription_id/resourceGroups/$resource_group/providers/Microsoft.Network/networkSecurityGroups/$nsg_name?api-version=2021-05-01";
+    my $request = HTTP::Request->new('GET', $url);
+    $request->header('Authorization', "Bearer $access_token");
+    my $response = $ua->request($request);
+    if ($response->is_success) {
+        return $response->content;
+    } else {
+        die "Failed to get NSG details: " . $response->status_line;
+    }
+}
+
+1;
