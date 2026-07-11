@@ -1,0 +1,278 @@
+.Dd July 11, 2026
+.Dt AZCLI-SETUP 7
+.Os
+.Sh NAME
+.Nm azcli-setup
+.Nd step-by-step Azure auth setup for azcli
+.Sh DESCRIPTION
+This page is the recreate-from-scratch checklist.
+Goal: obtain a Bearer token for
+.Li https://management.azure.com
+as your user
+.Pq read what you can already see in the portal .
+.Sh PREREQUISITES
+.Bl -bullet
+.It
+A browser session that can sign in to the Microsoft tenant
+.Pq the same account that sees the Azure subscriptions .
+.It
+Perl with
+.Nm LWP::UserAgent
+and
+.Nm JSON
+.Pq already used by this tree .
+.It
+Optional:
+.Xr az 1
+Azure CLI for the fastest path
+.Pq mode C .
+.El
+.Sh PATH A FASTEST: AZURE CLI TOKEN
+If you can install and use Azure CLI:
+.Bd -literal -offset indent
+# Alpine example (when package available):
+# apk add azure-cli
+# or Microsoft install script for your OS
+
+az login
+# complete browser/device login as prompted
+
+az account show
+az account set --subscription YOUR-SUBSCRIPTION-ID
+
+cd /path/to/azcli
+\&./bin/azcli login --mode az
+\&./bin/azcli subs
+.Ed
+.Pp
+If
+.Cm azcli login --mode az
+succeeds, you are done for short-term work.
+Tokens still live in
+.Pa ~/.config/azcli/tokens.json
+when azcli wraps az; pure az mode re-queries az when expired.
+.Sh PATH B: DEVICE CODE NO APP REG
+Uses the public Azure CLI client ID already in
+.Pa conf/azcli.json .
+.Bd -literal -offset indent
+cd /path/to/azcli
+\&./bin/azcli login --mode device
+# stderr prints:
+#   To sign in, open https://microsoft.com/devicelogin
+#   and enter the code XXXXXXXX
+# open that URL on ANY machine, sign in, enter code
+\&./bin/azcli subs
+.Ed
+.Pp
+Failure modes:
+.Bl -bullet
+.It
+Tenant Conditional Access blocks device code flow
+.Pq AADSTS error mentioning device code or policy .
+Fall back to Path C or Path A.
+.It
+Consent or admin approval required for Azure Service Management.
+An admin must allow the Azure CLI app or you must use a dedicated app
+.Pq Path D .
+.El
+.Sh PATH C: PKCE LOCALHOST
+Same public client ID; UX like pizauth
+.Pq print URL, browser hits localhost, code captured .
+.Bd -literal -offset indent
+\&./bin/azcli login --mode pkce
+# open the printed authorize URL if browser did not open
+# complete sign-in; browser should show "azcli login OK"
+\&./bin/azcli subs
+.Ed
+.Pp
+Requirements:
+.Bl -bullet
+.It
+Outbound HTTPS to
+.Li login.microsoftonline.com .
+.It
+Ability to bind
+.Li 127.0.0.1
+ephemeral port
+.Pq no root needed .
+.It
+Browser running on the same host as azcli
+.Pq or SSH port-forward the listen port if remote .
+.El
+.Pp
+If redirect fails with
+.Em invalid_client
+or
+.Em redirect_uri mismatch ,
+the public Azure CLI client may not accept your ephemeral
+.Li http://localhost:PORT/
+redirect.
+Then use Path B, Path A, or register your own app
+.Pq Path D .
+.Sh PATH D LONG-TERM: YOUR PUBLIC APP REGISTRATION
+Preferred steady state for mode
+.Ar pkce .
+.Ss Portal steps
+.Bl -enum
+.It
+Sign in to
+.Lk https://portal.azure.com
+with an account that can create app registrations
+.Pq or ask an admin .
+.It
+Search
+.Sy Microsoft Entra ID
+→
+.Sy App registrations
+→
+.Sy New registration .
+.It
+Name:
+.Li azcli-local-read
+.Pq any name .
+.It
+Supported account types: single tenant
+.Pq this directory only
+unless you need multi-tenant.
+.It
+Redirect URI platform:
+.Sy Public client/native (mobile & desktop) .
+URI:
+.Li http://localhost
+.Pq some tenants also want explicit
+.Li http://127.0.0.1
+.Pq .
+Leave secrets empty; this is a public client.
+.It
+Register.
+Copy
+.Sy Application (client) ID
+and confirm
+.Sy Directory (tenant) ID
+matches
+.Pa conf/azcli.json .
+.It
+.Sy Authentication
+blade:
+enable
+.Sy Allow public client flows
+= Yes
+.Pq helps device code if you use it .
+Add redirect URIs if needed:
+.Li http://localhost
+and optionally
+.Li http://127.0.0.1 .
+.It
+.Sy API permissions
+→
+.Sy Add a permission
+→
+.Sy APIs my organization uses
+→ search
+.Sy Azure Service Management
+.Pq or Li Windows Azure Service Management API .
+.It
+Delegated permission:
+.Sy user_impersonation
+→ Add.
+.It
+.Sy Grant admin consent
+if your tenant requires it
+.Pq admin button .
+Without consent, users see a consent prompt or AADSTS65001.
+.It
+No client secret and no certificate for PKCE public client.
+.El
+.Ss Wire azcli to the new app
+Edit
+.Pa conf/azcli.json :
+.Bd -literal -offset indent
+{
+  "tenant_id": "YOUR-TENANT-ID",
+  "subscription_id": "YOUR-SUBSCRIPTION-ID",
+  "client_id": "PASTE-YOUR-APPLICATION-CLIENT-ID",
+  "scope": "https://management.azure.com/user_impersonation offline_access"
+}
+.Ed
+.Pp
+Then:
+.Bd -literal -offset indent
+\&./bin/azcli logout
+\&./bin/azcli login --mode pkce
+\&./bin/azcli subs
+\&./bin/azcli nsg list --location eastus
+.Ed
+.Ss RBAC
+OAuth only proves identity.
+Azure RBAC still applies.
+Your user
+.Pq or a group you are in
+needs at least
+.Sy Reader
+on the subscription or resource groups containing NSGs.
+.Bd -literal -offset indent
+# if you have rights to assign (optional check via portal):
+# Subscription → Access control (IAM) → your user → Reader
+.Ed
+.Sh VERIFY SUCCESS
+.Bd -literal -offset indent
+\&./bin/azcli token | head -c 20; echo ...
+\&./bin/azcli subs | jq '.[].displayName'
+\&./bin/azcli nsg list --sub YOUR-SUBSCRIPTION-ID | jq .
+.Ed
+.Pp
+A working token decodes
+.Pq jwt.ms or jq after base64
+with
+.Li aud
+related to
+.Li management.azure.com
+and a non-empty
+.Cm subs
+list for your account.
+.Sh SERVICE PRINCIPAL ALTERNATIVE
+For unattended automation only:
+.Bl -enum
+.It
+Create app registration + client secret
+.Pq confidential client .
+.It
+Assign RBAC
+.Sy Reader
+on the subscription to the app's service principal.
+.It
+.Bd -literal -offset indent
+export AZCLI_CLIENT_ID=...
+export AZCLI_CLIENT_SECRET=...
+\&./bin/azcli login --mode sp
+.Ed
+.El
+.Pp
+Scope becomes
+.Li https://management.azure.com/.default
+internally for client credentials.
+.Sh TROUBLESHOOTING
+.Bl -tag -width AADSTS700016
+.It AADSTS700016 / app not found
+Wrong
+.Ar client_id
+or tenant.
+.It AADSTS65001 consent
+Grant admin consent or accept user consent prompt.
+.It AADSTS500113 / redirect
+Register
+.Li http://localhost
+on the app; use Path B meanwhile.
+.It 401/403 on ARM
+Token OK but RBAC missing
+.Pq need Reader .
+.It empty NSG list
+Wrong subscription or no NSGs; confirm in portal.
+.It device code blocked
+Conditional Access; use PKCE or
+.Xr az 1 .
+.El
+.Sh SEE ALSO
+.Xr azcli 1 ,
+.Xr azcli-login 7 ,
+.Xr azcli-nsg 7

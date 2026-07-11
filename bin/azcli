@@ -1,0 +1,371 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../lib";
+use Getopt::Long qw(GetOptionsFromArray);
+use JSON qw(encode_json decode_json);
+use Azure::Config;
+use Azure::Auth;
+use Azure::Opts;
+use Azure::Subs;
+use Azure::Network::NSG;
+use Azure::Diff::NSG;
+
+my $cmd = shift @ARGV // 'help';
+my %dispatch = (
+    help    => \&cmd_help,
+    login   => \&cmd_login,
+    logout  => \&cmd_logout,
+    token   => \&cmd_token,
+    subs    => \&cmd_subs,
+    nsg     => \&cmd_nsg,
+    version => sub { print "azcli 0.1\n" },
+);
+
+if (!$dispatch{$cmd}) {
+    warn "Unknown command: $cmd\n";
+    cmd_help();
+    exit 2;
+}
+$dispatch{$cmd}->(@ARGV);
+exit 0;
+
+sub out_json {
+    my ($data) = @_;
+    print encode_json($data);
+    print "\n";
+}
+
+sub token {
+    return Azure::Auth::get_access_token();
+}
+
+sub default_sub {
+    return Azure::Config::load()->{subscription_id};
+}
+
+sub cmd_help {
+    print <<'EOF';
+azcli — Azure ARM read tooling (Perl)
+
+  azcli login [--mode auto|pkce|device|az|sp] [--no-browser]
+  azcli logout
+  azcli token                 # print access token (refresh if needed)
+  azcli subs                  # list subscriptions (JSON)
+  azcli nsg list  [--sub ID] [--location REGION] [--rg NAME] [--full]
+  azcli nsg get   [--sub ID] --rg NAME --name NSG
+  azcli nsg compare [--sub ID] --left-location A --right-location B
+                    [--left-prefix P] [--right-prefix P]
+                    [--map leftName=rightName]... [--map-file path.json]
+                    [--rule-mode name|name-loose|order|semantic|all]
+                    [--format json|text|both] [--show-equal]
+                    [--include-default] [--keep-desc] [--summary]
+
+  rule-mode:
+    name        match by rule name; full body incl. priority (default)
+    name-loose  match by name; ignore priority numbers
+    order       sort by priority; LCS on action (ignore name+priority nums)
+    semantic    multiset of actions (ignore order, name, priority)
+    all         run every mode; matrix of EQ/NE per pair
+
+  Tip: always quote shell vars: --sub "$SUB"
+       or omit --sub to use conf/azcli.json / AZCLI_SUB
+
+Config: conf/azcli.json or env AZCLI_TENANT AZCLI_SUB AZCLI_CLIENT_ID
+Tokens: ~/.config/azcli/tokens.json
+Docs:   apidocs/index.md  man: man/azcli.1
+
+READ-ONLY: never creates/updates/deletes Azure resources.
+EOF
+}
+
+sub cmd_login {
+    my @args = @_;
+    my $mode = 'auto';
+    my $open = 1;
+    eval {
+        Azure::Opts::get_options(\@args,
+            'mode=s'   => \$mode,
+            'browser!' => \$open,
+        );
+        1;
+    } or do {
+        warn "$@\n";
+        exit 2;
+    };
+    my $cfg = Azure::Config::load();
+    print STDERR "tenant=$cfg->{tenant_id} client_id=$cfg->{client_id} mode=$mode\n";
+    my ($cache, $err) = Azure::Auth::login(
+        config => $cfg,
+        mode   => $mode,
+        open_browser => $open,
+    );
+    if ($err) {
+        warn "login failed: $err\n";
+        exit 1;
+    }
+    print encode_json({
+        ok => 1,
+        mode => $cache->{mode},
+        expires_at => $cache->{expires_at},
+        token_path => $cfg->{token_path},
+        has_refresh => $cache->{refresh_token} ? \1 : \0,
+    });
+    print "\n";
+}
+
+sub cmd_logout {
+    my $cfg = Azure::Config::load();
+    if (-f $cfg->{token_path}) {
+        unlink $cfg->{token_path} or warn "unlink: $!\n";
+        print "removed $cfg->{token_path}\n";
+    } else {
+        print "no token cache\n";
+    }
+}
+
+sub cmd_token {
+    my $t = token();
+    print "$t\n";
+}
+
+sub cmd_subs {
+    my $list = Azure::Subs::list(token());
+    out_json($list);
+}
+
+sub cmd_nsg {
+    my $subcmd = shift @_ // '';
+    if ($subcmd eq 'list')    { return nsg_list(@_); }
+    if ($subcmd eq 'get')     { return nsg_get(@_); }
+    if ($subcmd eq 'compare') { return nsg_compare(@_); }
+    die "usage: azcli nsg list|get|compare ...\n";
+}
+
+sub nsg_list {
+    my @args = @_;
+    my ($sub, $loc, $rg, $full);
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'      => \$sub,
+            'location=s' => \$loc,
+            'rg=s'       => \$rg,
+            'full'       => \$full,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+
+    my $tok = token();
+    my $list = $rg
+        ? Azure::Network::NSG::list_rg($tok, $sub, $rg)
+        : Azure::Network::NSG::list_subscription($tok, $sub);
+    $list = Azure::Network::NSG::filter_location($list, $loc) if $loc;
+    if ($full) {
+        out_json($list);
+        return;
+    }
+    my @slim = map {
+        my $rg_name = '';
+        if (($_->{id} // '') =~ m{/resourceGroups/([^/]+)/}i) { $rg_name = $1; }
+        {
+            name => $_->{name},
+            location => $_->{location},
+            resourceGroup => $rg_name,
+            id => $_->{id},
+            securityRules => scalar @{ $_->{properties}{securityRules} // [] },
+            defaultSecurityRules => scalar @{ $_->{properties}{defaultSecurityRules} // [] },
+        }
+    } @$list;
+    out_json(\@slim);
+}
+
+sub nsg_get {
+    my @args = @_;
+    my ($sub, $rg, $name);
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'  => \$sub,
+            'rg=s'   => \$rg,
+            'name=s' => \$name,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            { sub => $sub, rg => $rg, name => $name },
+            qw(sub rg name),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    out_json(Azure::Network::NSG::get(token(), $sub, $rg, $name));
+}
+
+sub nsg_compare {
+    my @args = @_;
+    my ($sub, $left, $right, $include_default, $keep_desc);
+    my ($left_prefix, $right_prefix, $map_file, $summary);
+    my ($rule_mode, $format, $show_equal);
+    my @maps;
+    $rule_mode = 'name';
+    $format    = 'json';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'             => \$sub,
+            'left-location=s'   => \$left,
+            'right-location=s'  => \$right,
+            'left-prefix=s'     => \$left_prefix,
+            'right-prefix=s'    => \$right_prefix,
+            'map=s'             => \@maps,
+            'map-file=s'        => \$map_file,
+            'rule-mode=s'       => \$rule_mode,
+            'format=s'          => \$format,
+            'show-equal'        => \$show_equal,
+            'include-default'   => \$include_default,
+            'keep-desc'         => \$keep_desc,
+            'summary'           => \$summary,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            {
+                sub               => $sub,
+                'left-location'   => $left,
+                'right-location'  => $right,
+            },
+            qw(sub left-location right-location),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    $rule_mode = lc($rule_mode // 'name');
+    $format    = lc($format // 'json');
+    unless ($rule_mode =~ /^(name|name-loose|order|semantic|all)$/) {
+        die "invalid --rule-mode '$rule_mode' (name|name-loose|order|semantic|all)\n";
+    }
+    unless ($format =~ /^(json|text|both)$/) {
+        die "invalid --format '$format' (json|text|both)\n";
+    }
+
+    my $name_map = {};
+    if ($map_file) {
+        $name_map = Azure::Diff::NSG::load_name_map_file($map_file);
+    }
+    if (@maps) {
+        my $cli_map = Azure::Diff::NSG::parse_map_args(@maps);
+        %$name_map = (%$name_map, %$cli_map);
+    }
+
+    my $tok = token();
+    my $all = Azure::Network::NSG::list_subscription($tok, $sub);
+    my $L = Azure::Network::NSG::filter_location($all, $left);
+    my $R = Azure::Network::NSG::filter_location($all, $right);
+
+    my $result = Azure::Diff::NSG::compare_regions($L, $R,
+        include_default => $include_default,
+        keep_desc       => $keep_desc,
+        left_prefix     => $left_prefix,
+        right_prefix    => $right_prefix,
+        name_map        => $name_map,
+        rule_mode       => $rule_mode,
+    );
+    $result->{left_location} = $left;
+    $result->{right_location} = $right;
+    $result->{subscriptionId} = $sub;
+
+    if ($summary) {
+        my $slim = {
+            subscriptionId  => $sub,
+            left_location   => $left,
+            right_location  => $right,
+            only_left_nsgs  => $result->{only_left_nsgs},
+            only_right_nsgs => $result->{only_right_nsgs},
+            summary         => $result->{summary},
+            pair_equal => [
+                map { +{ pair_key => $_->{pair_key}, left => $_->{left_name}, right => $_->{right_name}, mode_equal => $_->{mode_equal} } }
+                grep { $_->{equal} } @{ $result->{comparisons} }
+            ],
+            pair_unequal => [
+                map { _slim_pair($_) }
+                grep { !$_->{equal} } @{ $result->{comparisons} }
+            ],
+        };
+        if ($format eq 'text' || $format eq 'both') {
+            my $text = Azure::Diff::NSG::format_text_report($result, show_equal => $show_equal);
+            if ($format eq 'text') {
+                print $text;
+                return;
+            }
+            print STDERR $text;
+        }
+        out_json($slim);
+        return;
+    }
+
+    if ($format eq 'text' || $format eq 'both') {
+        my $text = Azure::Diff::NSG::format_text_report($result, show_equal => $show_equal);
+        if ($format eq 'text') {
+            print $text;
+            return;
+        }
+        print STDERR $text;
+    }
+    out_json($result);
+}
+
+sub _slim_pair {
+    my ($c) = @_;
+    my $out = {
+        pair_key   => $c->{pair_key},
+        left       => $c->{left_name},
+        right      => $c->{right_name},
+        rule_mode  => $c->{rule_mode},
+        matched    => $c->{matched},
+        equal      => $c->{equal} ? \1 : \0,
+        mode_equal => $c->{mode_equal},
+    };
+    if ($c->{rule_mode} && $c->{rule_mode} eq 'all') {
+        $out->{modes} = {
+            map {
+                my $m = $_;
+                my $mc = $c->{modes}{$m} // {};
+                $m => {
+                    equal      => $mc->{equal} ? \1 : \0,
+                    matched    => $mc->{matched},
+                    only_left  => [ map { $_->{name} } @{ $mc->{only_left} // [] } ],
+                    only_right => [ map { $_->{name} } @{ $mc->{only_right} // [] } ],
+                    rules_diff => [
+                        map { $_->{name} // ($_->{left}{name} . '=>' . $_->{right}{name}) }
+                        @{ $mc->{rules_diff} // [] }
+                    ],
+                    diff_preview => [ @{ $mc->{diff_lines} // [] }[0 .. 11] ],
+                }
+            } @Azure::Diff::NSG::RULE_MODES
+        };
+    } else {
+        $out->{only_left}  = [ map { $_->{name} } @{ $c->{only_left} // [] } ];
+        $out->{only_right} = [ map { $_->{name} } @{ $c->{only_right} // [] } ];
+        $out->{rules_diff} = [
+            map { $_->{name} // 'chg' } @{ $c->{rules_diff} // [] }
+        ];
+        $out->{field_diffs} = [
+            map {
+                +{
+                    name       => $_->{name},
+                    fields     => [ sort keys %{ $_->{field_diff} // {} } ],
+                    field_diff => $_->{field_diff},
+                }
+            } grep { $_->{field_diff} } @{ $c->{rules_diff} // [] }
+        ];
+    }
+    return $out;
+}
+
+1;

@@ -1,0 +1,94 @@
+package Azure::Opts;
+use strict;
+use warnings;
+use Getopt::Long qw(GetOptionsFromArray);
+# Parse @args per Getopt::Long spec, rejecting option-like values for =s options.
+# Prevents the classic shell gotcha:
+#   --sub $unset  →  argv: --sub --left-location eastus
+#   Getopt would set sub="--left-location" and leave left undef.
+#
+# $spec is arrayref of pairs like GetOptions: 'name=s' => \$var, ...
+# For scalar string options (matching /=s$/), values starting with '-' are rejected.
+# User-facing failures use die (no stack file:line noise).
+
+sub get_options {
+    my ($args, @spec) = @_;
+    die "args arrayref required\n" unless ref $args eq 'ARRAY';
+
+    my @wrapped;
+    my @errors;
+
+    while (my ($opt, $dest) = splice @spec, 0, 2) {
+        if ($opt =~ /=(s)\z/ && ref($dest) eq 'SCALAR') {
+            my $name = $opt;
+            $name =~ s/=s\z//;
+            push @wrapped, $opt => sub {
+                my ($oname, $val) = @_;
+                if (!defined $val || $val eq '') {
+                    push @errors, "--$name value is empty";
+                    return;
+                }
+                if ($val =~ /^-/) {
+                    push @errors,
+                        "--$name got option-like value '$val' "
+                        . "(often an empty shell variable: use --$name \"\$VAR\" "
+                        . "or omit --$name to use conf/env default)";
+                    return;
+                }
+                $$dest = $val;
+            };
+        } elsif ($opt =~ /=(s)\z/ && ref($dest) eq 'ARRAY') {
+            # repeatable string opts (e.g. map=s => \@maps)
+            my $name = $opt;
+            $name =~ s/=s\z//;
+            push @wrapped, $opt => sub {
+                my ($oname, $val) = @_;
+                if (!defined $val || $val eq '' || $val =~ /^-/) {
+                    push @errors, "--$name invalid value '" . ($val // '') . "'";
+                    return;
+                }
+                push @$dest, $val;
+            };
+        } else {
+            push @wrapped, $opt => $dest;
+        }
+    }
+
+    my $ok = GetOptionsFromArray($args, @wrapped);
+    unless ($ok) {
+        die "option parse failed\n";
+    }
+    if (@errors) {
+        die join("\n", @errors) . "\n";
+    }
+    return 1;
+}
+
+# Return $val if non-empty; else $default. Does not treat "0" specially beyond length.
+sub or_default {
+    my ($val, $default) = @_;
+    return $val if defined $val && length $val;
+    return $default;
+}
+
+# Die listing which required named params are missing.
+# %have: name => value; @need: list of names
+sub require_params {
+    my ($have, @need) = @_;
+    my @missing;
+    for my $n (@need) {
+        my $v = $have->{$n};
+        push @missing, $n if !defined $v || !length $v;
+    }
+    return 1 unless @missing;
+    my $msg = "missing required: " . join(", ", map { "--$_" } @missing);
+    # helpful extras for common cases
+    if (grep { $_ eq 'left-location' || $_ eq 'right-location' } @missing) {
+        $msg .= "\nhint: if you used --sub \$sub and \$sub was empty/unset, the shell drops it and "
+             .  "Getopt can swallow the next flag. Use: --sub \"\$sub\"  or omit --sub "
+             .  "(defaults from conf/azcli.json / AZCLI_SUB)";
+    }
+    die "$msg\n";
+}
+
+1;

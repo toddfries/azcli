@@ -1,0 +1,139 @@
+.Dd July 11, 2026
+.Dt AZCLI-NSG 7
+.Os
+.Sh NAME
+.Nm azcli-nsg
+.Nd list, get, and compare NSGs for DR
+.Sh DESCRIPTION
+Network Security Group operations used for same-subscription,
+two-region disaster recovery comparison.
+.Sh LIST
+.Bd -literal -offset indent
+\&./bin/azcli nsg list --sub SUB [--location eastus] [--rg RG] [--full]
+.Ed
+.Pp
+ARM:
+.Li GET /subscriptions/{sub}/providers/Microsoft.Network/networkSecurityGroups?api-version=2023-09-01
+.Pp
+Default output is slim
+.Pq names and counts
+to reduce token burn.
+.Fl -full
+emits raw ARM objects.
+.Sh GET
+.Bd -literal -offset indent
+\&./bin/azcli nsg get --sub SUB --rg RG --name NSG
+.Ed
+.Sh COMPARE
+.Bd -literal -offset indent
+\&./bin/azcli nsg compare \\
+  --sub SUB \\
+  --left-location eastus \\
+  --right-location westus \\
+  --left-prefix rega. \\
+  --right-prefix regb. \\
+  --map-file conf/nsg-pair-map.example.json \\
+  --summary
+.Ed
+.Pp
+Algorithm:
+.Bl -enum
+.It
+List all NSGs in the subscription
+.Pq GET only .
+.It
+Filter by left and right
+.Ar location
+.Pq case-insensitive, spaces stripped .
+.It
+Pair by exact
+.Li name ,
+or by stripping
+.Fl -left-prefix
+/
+.Fl -right-prefix ,
+or by
+.Fl -map
+/
+.Fl -map-file
+.Pq leftName=rightName .
+.It
+Normalize each security rule: keep priority, direction, access, protocol,
+address prefixes, port ranges, ASG basenames; drop etag, resource ids,
+provisioningState, resourceGuid.
+.It
+Emit only_left / only_right NSG names and per-pair rule diffs.
+.El
+.Pp
+Flags:
+.Bl -tag -width include-default
+.It Fl -left-prefix Ar str
+Strip this prefix from left-region NSG names before pairing
+.Pq e.g. Li rega. .
+.It Fl -right-prefix Ar str
+Strip this prefix from right-region NSG names
+.Pq e.g. Li regb. .
+.It Fl -map Ar left=right
+Explicit name pair; repeatable.
+.It Fl -map-file Ar path
+JSON object of leftName → rightName.
+.It Fl -summary
+Slim report
+.Pq pair names and rule-name lists, not full rule bodies .
+.It Fl -rule-mode Ar mode
+How to match rules inside a paired NSG:
+.Bl -tag -width name-loose
+.It Li name
+By rule name; full body including priority
+.Pq default .
+.It Li name-loose
+By rule name; ignore priority numbers
+.Pq same action under different priorities .
+.It Li order
+Sort by priority; LCS on action fingerprint
+.Pq name and priority numbers ignored; relative order matters .
+.It Li semantic
+Multiset of actions
+.Pq order, name, and priority ignored .
+.It Li all
+Run every mode; print EQ/NE matrix per pair.
+.El
+.It Fl -format Ar json|text|both
+JSON
+.Pq default ,
+unified-ish text diff, or both
+.Pq text on stderr, JSON on stdout .
+.It Fl -show-equal
+Include equal pairs in text output
+.Pq normally omitted detail .
+.It Fl -include-default
+Also compare platform default rules
+.Pq usually identical; noisy .
+.It Fl -keep-desc
+Treat rule description as significant.
+.El
+.Sh DR WORKFLOW EXAMPLE
+Subscription
+.Li YOUR-SUBSCRIPTION-ID
+has NSGs in
+.Li eastus
+and
+.Li westus .
+.Bd -literal -offset indent
+\&./bin/azcli login
+SUB=YOUR-SUBSCRIPTION-ID
+\&./bin/azcli nsg list --sub $SUB --location eastus | jq .
+\&./bin/azcli nsg list --sub $SUB --location westus | jq .
+\&./bin/azcli nsg compare --sub $SUB \\
+  --left-location eastus --right-location westus \\
+  --left-prefix rega. --right-prefix regb. \\
+  --map-file conf/nsg-pair-map.example.json --summary | jq .
+# full detail for one pair:
+\&./bin/azcli nsg get --sub $SUB --rg primary-rg --name rega.app.control.nsg | jq .
+\&./bin/azcli nsg get --sub $SUB --rg dr-rg --name regb.app.control.nsg | jq .
+.Ed
+.Sh SEE ALSO
+.Xr azcli 1 ,
+.Xr azcli-setup 7 ,
+.Pa apidocs/network/nsg.md ,
+.Pa apidocs/dr/nsg-compare.md

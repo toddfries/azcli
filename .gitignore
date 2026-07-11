@@ -1,0 +1,11 @@
+conf/azcli.local.json
+conf/*-local.json
+conf/*local*.json
+conf/*.local.sh
+conf/*local*.sh
+!conf/azcli.local.json.example
+local/
+*.secret
+.env
+snapshots/*.json
+!snapshots/.gitkeep

@@ -1,0 +1,7 @@
+{
+  "tenant_id": "YOUR-TENANT-ID",
+  "subscription_id": "YOUR-SUBSCRIPTION-ID",
+  "client_id": "04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+  "scope": "https://management.azure.com/user_impersonation offline_access",
+  "comment": "Copy to conf/azcli.local.json (gitignored) or set AZCLI_TENANT / AZCLI_SUB / AZCLI_CLIENT_ID. client_id may stay the public Azure CLI app, or your own public app registration."
+}

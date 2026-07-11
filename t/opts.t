@@ -1,0 +1,112 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../lib";
+use Test::More;
+use Azure::Opts;
+
+# happy path
+{
+    my @a = qw(--sub abc-123 --left-location eastus --right-location westus --left-prefix rega.);
+    my ($sub, $left, $right, $lp);
+    Azure::Opts::get_options(\@a,
+        'sub=s' => \$sub,
+        'left-location=s' => \$left,
+        'right-location=s' => \$right,
+        'left-prefix=s' => \$lp,
+    );
+    is($sub, 'abc-123', 'sub parsed');
+    is($left, 'eastus', 'left-location');
+    is($right, 'westus', 'right-location');
+    is($lp, 'rega.', 'prefix with trailing dot');
+}
+
+# classic shell gotcha: empty $sub → --sub --left-location ...
+{
+    my @a = qw(--sub --left-location eastus --right-location westus);
+    my ($sub, $left, $right);
+    eval {
+        Azure::Opts::get_options(\@a,
+            'sub=s' => \$sub,
+            'left-location=s' => \$left,
+            'right-location=s' => \$right,
+        );
+        1;
+    };
+    like($@, qr/option-like value/, 'rejects --sub consuming next flag');
+    like($@, qr/empty shell variable/, 'mentions shell variable hint');
+    ok(!defined $left || !length $left, 'left not wrongly set when parse aborts');
+}
+
+# empty string value
+{
+    my @a = ('--sub', '', '--left-location', 'eastus');
+    my ($sub, $left);
+    eval {
+        Azure::Opts::get_options(\@a,
+            'sub=s' => \$sub,
+            'left-location=s' => \$left,
+        );
+        1;
+    };
+    like($@, qr/empty/, 'rejects empty --sub value');
+}
+
+# or_default: empty and undef fall back; 0 is kept if length
+{
+    is(Azure::Opts::or_default(undef, 'def'), 'def', 'undef → default');
+    is(Azure::Opts::or_default('', 'def'), 'def', 'empty → default');
+    is(Azure::Opts::or_default('x', 'def'), 'x', 'set kept');
+}
+
+# require_params
+{
+    eval {
+        Azure::Opts::require_params(
+            { sub => 'x', 'left-location' => undef, 'right-location' => 'westus' },
+            qw(sub left-location right-location),
+        );
+        1;
+    };
+    like($@, qr/missing required: --left-location/, 'lists missing');
+    like($@, qr/hint:/, 'hint for location missing');
+}
+
+{
+    eval {
+        Azure::Opts::require_params({ sub => 'x' }, 'sub');
+        1;
+    };
+    ok(!$@, 'require_params ok when present');
+}
+
+# repeatable map=
+{
+    my @a = qw(--map A=B --map C=D);
+    my @maps;
+    Azure::Opts::get_options(\@a, 'map=s' => \@maps);
+    is_deeply(\@maps, ['A=B', 'C=D'], 'repeatable map');
+}
+
+# CLI integration: empty shell var gets clear error (not silent wrong parse)
+{
+    my $bin = "$FindBin::Bin/../bin/azcli";
+    my $out = `$bin nsg compare --sub --left-location eastus --right-location westus 2>&1`;
+    my $rc = $? >> 8;
+    isnt($rc, 0, 'cli non-zero on gotcha argv');
+    like($out, qr/option-like value|empty shell variable|missing required/, 'cli clear error');
+}
+
+# CLI: omit --sub uses conf default; only locations required
+{
+    my $bin = "$FindBin::Bin/../bin/azcli";
+    # will fail on auth or succeed; but must NOT say left-location required if provided
+    my $out = `$bin nsg compare --left-location eastus --right-location westus --summary 2>&1`;
+    my $rc = $? >> 8;
+    unlike($out, qr/missing required: --left-location/, 'locations accepted without --sub');
+    # either JSON summary or token/login error — both OK for this assert
+    ok($rc == 0 || $out =~ /token|login|HTTP|No valid/i, 'runs past arg parse');
+}
+
+done_testing();

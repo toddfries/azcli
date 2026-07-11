@@ -1,0 +1,176 @@
+.Dd July 11, 2026
+.Dt AZCLI 1
+.Os
+.Sh NAME
+.Nm azcli
+.Nd read-only Azure Resource Manager helper (NSG DR compare)
+.Sh SYNOPSIS
+.Nm
+.Cm login
+.Op Fl -mode Ar auto|pkce|device|az|sp
+.Op Fl -no-browser
+.Nm
+.Cm logout
+.Nm
+.Cm token
+.Nm
+.Cm subs
+.Nm
+.Cm nsg list
+.Op Fl -sub Ar id
+.Op Fl -location Ar region
+.Op Fl -rg Ar name
+.Op Fl -full
+.Nm
+.Cm nsg get
+.Fl -sub Ar id
+.Fl -rg Ar name
+.Fl -name Ar nsg
+.Nm
+.Cm nsg compare
+.Fl -sub Ar id
+.Fl -left-location Ar region
+.Fl -right-location Ar region
+.Op Fl -include-default
+.Op Fl -keep-desc
+.Sh DESCRIPTION
+.Nm
+obtains an OAuth2 access token for Azure Resource Manager
+.Pq ARM
+and issues read-only REST calls.
+Primary use: list and compare Network Security Groups
+.Pq NSGs
+in the same subscription across two regions for disaster recovery checks.
+.Pp
+JSON is written to stdout.
+Progress and auth prompts go to stderr.
+.Sh AUTHENTICATION
+Tokens are cached in
+.Pa ~/.config/azcli/tokens.json
+.Pq mode 0600 .
+.Pp
+.Cm login
+modes (short-term: success by any means; long-term prefer
+.Ar pkce ) :
+.Bl -tag -width device
+.It Ar auto
+Try
+.Ar az ,
+then
+.Ar device ,
+then
+.Ar pkce .
+.It Ar az
+Use
+.Xr az 1
+.Cm account get-access-token
+if Azure CLI is installed and logged in.
+.It Ar device
+OAuth2 device code flow.
+Print a URL and user code; complete sign-in in a browser.
+.It Ar pkce
+Authorization code + PKCE with a localhost redirect listener
+.Pq pizauth-style UX .
+.It Ar sp
+Client credentials.
+Requires
+.Ev AZCLI_CLIENT_SECRET
+and an app registration with a secret.
+.El
+.Pp
+Default
+.Ar client_id
+is the public Microsoft Azure CLI application
+.Pq Li 04b07795-8ddb-461a-bbee-02f9e1bf7b46
+so device/PKCE can work without creating an app registration first.
+For long-term use, register your own public client; see
+.Xr azcli-setup 7 .
+.Sh CONFIGURATION
+.Pa conf/azcli.json
+in the project root, or environment:
+.Bl -tag -width AZCLI_CLIENT_ID
+.It Ev AZCLI_TENANT
+Directory tenant ID.
+.It Ev AZCLI_SUB
+Default subscription ID.
+.It Ev AZCLI_CLIENT_ID
+OAuth public client ID.
+.It Ev AZCLI_SCOPE
+Default
+.Li https://management.azure.com/user_impersonation offline_access .
+.It Ev AZCLI_CLIENT_SECRET
+Only for
+.Ar sp
+mode.
+.El
+.Sh COMMANDS
+.Ss login
+Interactive or CLI-backed token acquisition.
+Prints a small JSON status object on success.
+.Ss logout
+Deletes the token cache file.
+.Ss token
+Prints a raw access token
+.Pq refreshes if needed .
+Useful for
+.Li curl -H \&"Authorization: Bearer ...\&" .
+.Ss subs
+Lists subscriptions visible to the signed-in principal
+.Pq JSON array .
+.Ss nsg list
+Lists NSGs in a subscription
+.Pq slim JSON: name, location, resourceGroup, rule counts .
+Use
+.Fl -full
+for complete ARM objects.
+Filter with
+.Fl -location
+.Pq e.g. Li eastus .
+.Ss nsg get
+Fetches one NSG including security rules.
+.Ss nsg compare
+Lists all NSGs in
+.Fl -sub
+.Pq optional if set in conf/env ,
+filters by the two locations, pairs by name or prefixes/maps, normalizes rules
+.Pq strips etag, ids, provisioning noise ,
+and emits a JSON diff:
+.Li only_left_nsgs ,
+.Li only_right_nsgs ,
+.Li comparisons[] ,
+.Li summary .
+.Pp
+Always quote shell variables:
+.Bd -literal -offset indent
+--sub "$SUB"
+.Ed
+.Pp
+An empty
+.Li $SUB
+makes the shell drop the word so argv becomes
+.Li --sub --left-location ...
+and the next flag is eaten as the subscription id.
+Omit
+.Fl -sub
+entirely to use
+.Pa conf/azcli.json
+/
+.Ev AZCLI_SUB .
+.Sh EXIT STATUS
+.Ex -std
+.Sh FILES
+.Bl -tag -width ~/.config/azcli/tokens.json
+.It Pa conf/azcli.json
+Non-secret project defaults.
+.It Pa ~/.config/azcli/tokens.json
+Access and refresh tokens.
+.It Pa apidocs/index.md
+Token-efficient API memory for agents; open only needed topic files.
+.El
+.Sh SEE ALSO
+.Xr azcli-setup 7 ,
+.Xr azcli-login 7 ,
+.Xr azcli-nsg 7
+.Sh AUTHORS
+Project local tooling under
+.Pa git/sw/azcli .

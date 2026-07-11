@@ -1,0 +1,368 @@
+package Azure::Auth;
+use strict;
+use warnings;
+use JSON qw(decode_json encode_json);
+use LWP::UserAgent;
+use HTTP::Request::Common qw(POST);
+use MIME::Base64 qw(encode_base64);
+use Digest::SHA qw(sha256);
+use IO::Socket::INET;
+use Time::HiRes qw(sleep);
+use Carp qw(croak);
+use Azure::Config;
+
+our $VERSION = '0.1';
+
+sub _ua {
+    return LWP::UserAgent->new(agent => "azcli-perl/$VERSION", timeout => 30);
+}
+
+sub _b64url {
+    my ($data) = @_;
+    my $b = encode_base64($data, '');
+    $b =~ tr{+/}{-_};
+    $b =~ s/=+\z//;
+    return $b;
+}
+
+sub _rand_bytes {
+    my ($n) = @_;
+    open my $fh, '<:raw', '/dev/urandom' or croak "urandom: $!";
+    my $buf;
+    read($fh, $buf, $n) == $n or croak "urandom short read";
+    close $fh;
+    return $buf;
+}
+
+sub _token_url {
+    my ($tenant) = @_;
+    return "https://login.microsoftonline.com/$tenant/oauth2/v2.0/token";
+}
+
+sub _auth_url {
+    my ($tenant) = @_;
+    return "https://login.microsoftonline.com/$tenant/oauth2/v2.0/authorize";
+}
+
+sub _device_url {
+    my ($tenant) = @_;
+    return "https://login.microsoftonline.com/$tenant/oauth2/v2.0/devicecode";
+}
+
+sub load_cache {
+    my ($path) = @_;
+    return Azure::Config::read_json_file($path);
+}
+
+sub save_cache {
+    my ($path, $data) = @_;
+    Azure::Config::write_json_file($path, $data, 0600);
+}
+
+sub _still_valid {
+    my ($cache) = @_;
+    return 0 unless $cache && $cache->{access_token} && $cache->{expires_at};
+    return time() < ($cache->{expires_at} - 120);
+}
+
+sub _store_token_response {
+    my ($cfg, $data, $mode) = @_;
+    my $expires_in = $data->{expires_in} // 3600;
+    my $cache = {
+        access_token  => $data->{access_token},
+        refresh_token => $data->{refresh_token},
+        expires_at    => time() + $expires_in,
+        tenant        => $cfg->{tenant_id},
+        client_id     => $cfg->{client_id},
+        scope         => $data->{scope} // $cfg->{scope},
+        mode          => $mode,
+        token_type    => $data->{token_type} // 'Bearer',
+    };
+    save_cache($cfg->{token_path}, $cache);
+    return $cache;
+}
+
+sub try_refresh {
+    my ($cfg, $cache) = @_;
+    return undef unless $cache && $cache->{refresh_token};
+    my $ua = _ua();
+    my $res = $ua->post(_token_url($cfg->{tenant_id}), {
+        grant_type    => 'refresh_token',
+        client_id     => $cfg->{client_id},
+        refresh_token => $cache->{refresh_token},
+        scope         => $cfg->{scope},
+    });
+    return undef unless $res->is_success;
+    my $data = decode_json($res->decoded_content);
+    # keep old refresh if not rotated
+    $data->{refresh_token} //= $cache->{refresh_token};
+    return _store_token_response($cfg, $data, $cache->{mode} // 'refresh');
+}
+
+# C: Azure CLI cached token
+sub login_az_cli {
+    my ($cfg) = @_;
+    my $az = `command -v az 2>/dev/null`;
+    chomp $az;
+    return (undef, "az not installed") unless $az;
+
+    my $json = `az account get-access-token --resource https://management.azure.com -o json 2>/dev/null`;
+    if ($? != 0 || !$json) {
+        return (undef, "az account get-access-token failed (run: az login)");
+    }
+    my $data = eval { decode_json($json) };
+    return (undef, "az token json parse failed") unless $data && $data->{accessToken};
+
+    # expiresOn formats vary: "2026-07-11 12:00:00.000000" or ISO
+    my $exp = time() + 3500;
+    if ($data->{expires_on} && $data->{expires_on} =~ /^\d+$/) {
+        $exp = $data->{expires_on} + 0;
+    } elsif ($data->{expiresOn}) {
+        # best-effort; refresh via az next time
+        $exp = time() + 3000;
+    }
+    my $cache = {
+        access_token  => $data->{accessToken},
+        refresh_token => undef,
+        expires_at    => $exp,
+        tenant        => $data->{tenant} // $cfg->{tenant_id},
+        client_id     => 'az-cli',
+        scope         => 'https://management.azure.com/.default',
+        mode          => 'az',
+    };
+    save_cache($cfg->{token_path}, $cache);
+    return ($cache, undef);
+}
+
+# B: device code flow
+sub login_device {
+    my ($cfg, %opt) = @_;
+    my $ua = _ua();
+    my $res = $ua->post(_device_url($cfg->{tenant_id}), {
+        client_id => $cfg->{client_id},
+        scope     => $cfg->{scope},
+    });
+    unless ($res->is_success) {
+        return (undef, "device code request failed: " . $res->status_line . "\n" . ($res->decoded_content // ''));
+    }
+    my $dc = decode_json($res->decoded_content);
+    my $msg = $dc->{message} // sprintf(
+        "To sign in, open %s and enter code %s",
+        $dc->{verification_uri} // 'https://microsoft.com/devicelogin',
+        $dc->{user_code} // '?'
+    );
+    print STDERR "$msg\n";
+    print STDERR "Waiting for approval...\n";
+
+    my $interval = $dc->{interval} // 5;
+    my $expires  = time() + ($dc->{expires_in} // 900);
+    while (time() < $expires) {
+        sleep $interval;
+        my $tr = $ua->post(_token_url($cfg->{tenant_id}), {
+            grant_type  => 'urn:ietf:params:oauth:grant-type:device_code',
+            client_id   => $cfg->{client_id},
+            device_code => $dc->{device_code},
+        });
+        my $body = eval { decode_json($tr->decoded_content // '{}') } // {};
+        if ($tr->is_success && $body->{access_token}) {
+            my $cache = _store_token_response($cfg, $body, 'device');
+            print STDERR "Device login OK.\n";
+            return ($cache, undef);
+        }
+        my $err = $body->{error} // '';
+        next if $err eq 'authorization_pending';
+        if ($err eq 'slow_down') {
+            $interval += 5;
+            next;
+        }
+        return (undef, "device token error: $err " . ($body->{error_description} // $tr->status_line));
+    }
+    return (undef, "device code expired");
+}
+
+# A: auth code + PKCE + localhost
+sub login_pkce {
+    my ($cfg, %opt) = @_;
+    my $port = $opt{port} // 0; # 0 = ephemeral
+
+    my $server = IO::Socket::INET->new(
+        LocalAddr => '127.0.0.1',
+        LocalPort => $port,
+        Proto     => 'tcp',
+        Listen    => 1,
+        ReuseAddr => 1,
+    ) or return (undef, "cannot bind localhost: $!");
+
+    my $listen_port = $server->sockport;
+    my $redirect = "http://localhost:$listen_port/";
+
+    my $verifier  = _b64url(_rand_bytes(32));
+    my $challenge = _b64url(sha256($verifier));
+    my $state     = _b64url(_rand_bytes(16));
+
+    my $scope = $cfg->{scope};
+    $scope =~ s/ /+/g;
+    my $url = _auth_url($cfg->{tenant_id})
+        . "?client_id=" . _ue($cfg->{client_id})
+        . "&response_type=code"
+        . "&redirect_uri=" . _ue($redirect)
+        . "&response_mode=query"
+        . "&scope=" . _ue($cfg->{scope})
+        . "&state=" . _ue($state)
+        . "&code_challenge=" . _ue($challenge)
+        . "&code_challenge_method=S256";
+
+    print STDERR "PKCE login: open this URL in a browser:\n\n$url\n\n";
+    print STDERR "Listening on $redirect ...\n";
+
+    # try to open browser
+    if ($opt{open_browser} // 1) {
+        for my $cmd (
+            "xdg-open '$url'",
+            "sensible-browser '$url'",
+            "open '$url'",
+        ) {
+            system("$cmd >/dev/null 2>&1") == 0 and last;
+        }
+    }
+
+    local $SIG{ALRM} = sub { croak "PKCE login timed out waiting for browser redirect" };
+    alarm($opt{timeout} // 300);
+    my $client = $server->accept;
+    alarm(0);
+    unless ($client) {
+        close $server;
+        return (undef, "accept failed: $!");
+    }
+
+    my $req = '';
+    while (<$client>) {
+        $req .= $_;
+        last if $req =~ /\r\n\r\n/;
+    }
+    my ($path) = $req =~ m{^GET\s+(\S+)};
+    my %q;
+    if ($path && $path =~ /\?(.+)/) {
+        for my $pair (split /&/, $1) {
+            my ($k, $v) = split /=/, $pair, 2;
+            $v //= '';
+            $v =~ s/\+/ /g;
+            $v =~ s/%([0-9A-Fa-f]{2})/chr(hex($1))/eg;
+            $q{$k} = $v;
+        }
+    }
+
+    my $html_ok = "<html><body><h1>azcli login OK</h1><p>You can close this tab.</p></body></html>";
+    my $html_err = "<html><body><h1>azcli login failed</h1><p>See terminal.</p></body></html>";
+
+    if (!$q{code} || ($q{state} // '') ne $state) {
+        my $err = $q{error_description} // $q{error} // "missing code/state mismatch";
+        print {$client} "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n$html_err";
+        close $client;
+        close $server;
+        return (undef, "PKCE redirect error: $err");
+    }
+
+    print {$client} "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n$html_ok";
+    close $client;
+    close $server;
+
+    my $ua = _ua();
+    my $tres = $ua->post(_token_url($cfg->{tenant_id}), {
+        grant_type    => 'authorization_code',
+        client_id     => $cfg->{client_id},
+        code          => $q{code},
+        redirect_uri  => $redirect,
+        code_verifier => $verifier,
+        scope         => $cfg->{scope},
+    });
+    unless ($tres->is_success) {
+        return (undef, "PKCE token exchange failed: " . $tres->status_line . "\n" . ($tres->decoded_content // ''));
+    }
+    my $tdata = decode_json($tres->decoded_content);
+    my $cache = _store_token_response($cfg, $tdata, 'pkce');
+    print STDERR "PKCE login OK.\n";
+    return ($cache, undef);
+}
+
+sub _ue {
+    my ($s) = @_;
+    $s //= '';
+    $s =~ s/([^A-Za-z0-9\-\._~])/sprintf("%%%02X", ord($1))/eg;
+    return $s;
+}
+
+# client credentials (legacy / automation)
+sub login_client_credentials {
+    my ($cfg, %opt) = @_;
+    my $secret = $opt{client_secret} // $ENV{AZCLI_CLIENT_SECRET}
+        // return (undef, "AZCLI_CLIENT_SECRET not set");
+    my $scope = $opt{scope} // 'https://management.azure.com/.default';
+    my $ua = _ua();
+    my $res = $ua->post(_token_url($cfg->{tenant_id}), {
+        grant_type    => 'client_credentials',
+        client_id     => $cfg->{client_id},
+        client_secret => $secret,
+        scope         => $scope,
+    });
+    unless ($res->is_success) {
+        return (undef, "client_credentials failed: " . $res->status_line . "\n" . ($res->decoded_content // ''));
+    }
+    my $data = decode_json($res->decoded_content);
+    return (_store_token_response($cfg, $data, 'sp'), undef);
+}
+
+# Try C then existing cache refresh; interactive modes separate
+sub get_access_token {
+    my (%opt) = @_;
+    my $cfg = $opt{config} // Azure::Config::load();
+    my $cache = load_cache($cfg->{token_path});
+
+    if (_still_valid($cache)) {
+        return $cache->{access_token};
+    }
+
+    if ($cache && $cache->{mode} && $cache->{mode} eq 'az') {
+        my ($c, $e) = login_az_cli($cfg);
+        return $c->{access_token} if $c;
+    }
+
+    if (my $refreshed = try_refresh($cfg, $cache)) {
+        return $refreshed->{access_token};
+    }
+
+    # last resort: az CLI without prior cache
+    my ($c, $e) = login_az_cli($cfg);
+    return $c->{access_token} if $c;
+
+    croak "No valid token. Run: azcli login\n" . ($e // '');
+}
+
+sub login {
+    my (%opt) = @_;
+    my $cfg = $opt{config} // Azure::Config::load();
+    my $mode = $opt{mode} // 'auto'; # auto|pkce|device|az|sp
+
+    if ($mode eq 'auto') {
+        # function first: C → B → A
+        my ($c, $e);
+        ($c, $e) = login_az_cli($cfg);
+        return ($c, undef) if $c;
+        print STDERR "mode az: $e\n" if $e;
+
+        ($c, $e) = login_device($cfg);
+        return ($c, undef) if $c;
+        print STDERR "mode device: $e\n" if $e;
+
+        ($c, $e) = login_pkce($cfg, %opt);
+        return ($c, undef) if $c;
+        return (undef, "all login modes failed; last pkce: $e");
+    }
+    if ($mode eq 'az')     { return login_az_cli($cfg); }
+    if ($mode eq 'device') { return login_device($cfg); }
+    if ($mode eq 'pkce')   { return login_pkce($cfg, %opt); }
+    if ($mode eq 'sp')     { return login_client_credentials($cfg, %opt); }
+    return (undef, "unknown mode: $mode");
+}
+
+1;

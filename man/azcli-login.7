@@ -1,0 +1,107 @@
+.Dd July 11, 2026
+.Dt AZCLI-LOGIN 7
+.Os
+.Sh NAME
+.Nm azcli-login
+.Nd authentication flows used by azcli
+.Sh DESCRIPTION
+.Nm azcli
+supports four ways to get an ARM access token.
+Prefer success first; prefer PKCE long-term.
+.Sh TOKEN CACHE
+.Pa ~/.config/azcli/tokens.json
+fields:
+.Li access_token ,
+.Li refresh_token ,
+.Li expires_at
+.Pq unix seconds ,
+.Li tenant ,
+.Li client_id ,
+.Li scope ,
+.Li mode .
+.Pp
+.Cm azcli token
+and all data commands call
+.Fn get_access_token
+which:
+.Bl -enum
+.It
+Returns cached access token if
+.Li expires_at - 120 > now .
+.It
+Tries refresh_token grant when present.
+.It
+Re-queries
+.Xr az 1
+if mode was
+.Ar az .
+.It
+Else errors asking you to run
+.Cm azcli login .
+.El
+.Sh MODE AZ
+.Bd -literal -offset indent
+az account get-access-token --resource https://management.azure.com -o json
+.Ed
+.Pp
+No client secret.
+Requires Azure CLI installed and
+.Cm az login
+already completed.
+.Sh MODE DEVICE
+.Bd -literal -offset indent
+POST https://login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode
+  client_id=...
+  scope=https://management.azure.com/user_impersonation offline_access
+
+# user visits verification_uri, enters user_code
+
+POST .../token
+  grant_type=urn:ietf:params:oauth:grant-type:device_code
+  device_code=...
+  client_id=...
+.Ed
+.Sh MODE PKCE
+.Bl -enum
+.It
+Bind
+.Li 127.0.0.1:ephemeral .
+.It
+Create
+.Li code_verifier
+and S256
+.Li code_challenge .
+.It
+Open authorize URL with
+.Li response_type=code ,
+.Li redirect_uri=http://localhost:PORT/ ,
+PKCE params,
+scope as above.
+.It
+Browser redirects to localhost; capture
+.Li code
+and
+.Li state .
+.It
+POST token endpoint with
+.Li authorization_code
+and
+.Li code_verifier .
+.El
+.Sh MODE SP
+Client credentials with secret.
+Unattended only.
+.Sh SECURITY
+.Bl -bullet
+.It
+Never commit
+.Pa tokens.json
+or client secrets.
+.It
+Public client + PKCE does not use a client secret.
+.It
+ARM calls use only the access token over HTTPS.
+.El
+.Sh SEE ALSO
+.Xr azcli 1 ,
+.Xr azcli-setup 7

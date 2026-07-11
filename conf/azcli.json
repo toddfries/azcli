@@ -1,0 +1,6 @@
+{
+  "tenant_id": "00000000-0000-0000-0000-000000000001",
+  "subscription_id": "00000000-0000-0000-0000-000000000002",
+  "client_id": "04b07795-8ddb-461a-bbee-02f9e1bf7b46",
+  "scope": "https://management.azure.com/user_impersonation offline_access"
+}
