@@ -63,6 +63,14 @@
 .Op Fl -resource-type Ar all|type
 .Op Fl -format Ar json|text|both
 .Op Fl -summary
+.Nm
+.Cm asr status
+.Op Fl -sub Ar id
+.Op Fl -rg Ar name
+.Op Fl -vault Ar name
+.Op Fl -format Ar text|json|both
+.Nm
+.Cm asr vaults|items|jobs
 .Sh DESCRIPTION
 .Nm
 obtains an OAuth2 access token for Azure Resource Manager
@@ -79,6 +87,9 @@ reads the subscription Activity Log
 with default
 .Fl -resource-type Ar all
 and a default window of the last day.
+.Cm asr status
+shows Azure Site Recovery reprotect jobs and disk sync progress
+.Pq watch-friendly; default format text .
 .Pp
 JSON is written to stdout.
 Progress and auth prompts go to stderr.

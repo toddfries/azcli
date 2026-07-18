@@ -30,6 +30,8 @@ use Azure::Compute::VM;
 use Azure::Diff::NSG;
 use Azure::Diff::VM;
 use Azure::Monitor::Activity;
+use Azure::Recovery::Vault;
+use Azure::Recovery::Replication;
 
 my $cmd = shift @ARGV // 'help';
 my %dispatch = (
@@ -41,6 +43,7 @@ my %dispatch = (
     nsg      => \&cmd_nsg,
     vm       => \&cmd_vm,
     activity => \&cmd_activity,
+    asr      => \&cmd_asr,
     version  => sub { print "azcli 0.1\n" },
 );
 
@@ -98,6 +101,14 @@ azcli — Azure ARM read tooling (Perl)
                     [--status Succeeded|Failed|all] [--operation SUBSTR]
                     [--format json|text|both] [--full] [--summary]
 
+  azcli asr status  [--sub ID] [--rg NAME] [--vault NAME]
+                    [--format text|json|both] [--all-items] [--all-jobs]
+                    [--show-active-jobs] [--show-all-reprotect]
+  azcli asr vaults  [--sub ID] [--rg NAME]
+  azcli asr items   [--sub ID] [--rg NAME] [--vault NAME] [--attention]
+  azcli asr jobs    [--sub ID] [--rg NAME] [--vault NAME]
+                    [--active] [--reprotect] [--format text|json]
+
   nsg rule-mode:
     name        match by rule name; full body incl. priority (default)
     name-loose  match by name; ignore priority numbers
@@ -112,6 +123,11 @@ azcli — Azure ARM read tooling (Perl)
     Default --resource-type all (every resource type in the window).
     Default window: last 1d (override with --offset / --since / --until).
     Max window 90d. Use --format text for a readable drill timeline.
+
+  asr status: Site Recovery reprotect jobs + disk sync (watch-friendly).
+    Discovers Recovery Services vaults in the sub (or --rg/--vault).
+    Default --format text. Example watch loop:
+      while :; do clear; ./bin/azcli asr status; sleep 60; done
 
   Tip: always quote shell vars: --sub "$SUB"
        or omit --sub to use conf/azcli.json / AZCLI_SUB
@@ -801,6 +817,207 @@ sub activity_list {
         print STDERR $text;
     }
     out_json($out);
+}
+
+# ---------------------------------------------------------------------------
+# Azure Site Recovery (ASR)
+# ---------------------------------------------------------------------------
+
+sub cmd_asr {
+    my $subcmd = shift @_ // '';
+    if ($subcmd eq 'status') { return asr_status(@_); }
+    if ($subcmd eq 'vaults') { return asr_vaults(@_); }
+    if ($subcmd eq 'items')  { return asr_items(@_); }
+    if ($subcmd eq 'jobs')   { return asr_jobs(@_); }
+    die "usage: azcli asr status|vaults|items|jobs ...\n";
+}
+
+sub asr_vaults {
+    my @args = @_;
+    my ($sub, $rg);
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s' => \$sub,
+            'rg=s'  => \$rg,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+
+    my $tok = token();
+    my $list = $rg
+        ? Azure::Recovery::Vault::list_rg($tok, $sub, $rg)
+        : Azure::Recovery::Vault::list_subscription($tok, $sub);
+    out_json([ map { Azure::Recovery::Vault::slim($_) } @{ $list // [] } ]);
+}
+
+sub asr_status {
+    my @args = @_;
+    my ($sub, $rg, $vault, $format);
+    my ($all_items, $all_jobs, $show_active, $show_all_rp);
+    $format = 'text';    # watch-friendly default
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'               => \$sub,
+            'rg=s'                => \$rg,
+            'vault=s'             => \$vault,
+            'format=s'            => \$format,
+            'all-items'           => \$all_items,
+            'all-jobs'            => \$all_jobs,
+            'show-active-jobs'    => \$show_active,
+            'show-all-reprotect'  => \$show_all_rp,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+
+    $format = lc($format // 'text');
+    unless ($format =~ /^(json|text|both)$/) {
+        die "invalid --format '$format' (json|text|both)\n";
+    }
+
+    my $tok = token();
+    my $st = eval {
+        Azure::Recovery::Replication::collect_status($tok, $sub,
+            rg        => $rg,
+            vault     => $vault,
+            all_items => $all_items,
+            all_jobs  => $all_jobs,
+        );
+    };
+    if ($@) {
+        warn "asr status failed: $@";
+        exit 1;
+    }
+
+    if ($format eq 'text' || $format eq 'both') {
+        my $text = Azure::Recovery::Replication::format_status_text($st,
+            show_active_jobs   => $show_active || $all_jobs,
+            show_all_reprotect => $show_all_rp,
+        );
+        if ($format eq 'text') {
+            print $text;
+            return;
+        }
+        print STDERR $text;
+    }
+
+    # JSON: keep dashboard-sized payload unless --all-*
+    my $out = {
+        subscriptionId => $st->{subscriptionId},
+        summary        => $st->{summary},
+        vaults         => $st->{vaults},
+        errors         => $st->{errors},
+        reprotect_jobs_active => $st->{reprotect_jobs_active},
+        sync_items     => $st->{sync_items},
+    };
+    if ($all_items) {
+        $out->{all_items} = $st->{all_items};
+    }
+    if ($all_jobs || $show_active) {
+        $out->{active_jobs} = $st->{active_jobs};
+    }
+    if ($show_all_rp) {
+        $out->{reprotect_jobs} = $st->{reprotect_jobs};
+    }
+    if ($all_jobs) {
+        $out->{all_jobs} = $st->{all_jobs};
+    }
+    out_json($out);
+}
+
+sub asr_items {
+    my @args = @_;
+    my ($sub, $rg, $vault, $attention, $format);
+    $format = 'json';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'       => \$sub,
+            'rg=s'        => \$rg,
+            'vault=s'     => \$vault,
+            'attention'   => \$attention,
+            'format=s'    => \$format,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+    $format = lc($format // 'json');
+
+    my $tok = token();
+    my $st = eval {
+        Azure::Recovery::Replication::collect_status($tok, $sub,
+            rg => $rg, vault => $vault, all_items => 1,
+        );
+    };
+    if ($@) {
+        warn "asr items failed: $@";
+        exit 1;
+    }
+    my $items = $attention ? $st->{sync_items} : $st->{all_items};
+    if ($format eq 'text') {
+        my $fake = {
+            subscriptionId => $st->{subscriptionId},
+            summary => $st->{summary},
+            errors => $st->{errors},
+            reprotect_jobs_active => [],
+            sync_items => $items,
+        };
+        print Azure::Recovery::Replication::format_status_text($fake);
+        return;
+    }
+    out_json($items);
+}
+
+sub asr_jobs {
+    my @args = @_;
+    my ($sub, $rg, $vault, $active, $reprotect, $format);
+    $format = 'json';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'       => \$sub,
+            'rg=s'        => \$rg,
+            'vault=s'     => \$vault,
+            'active'      => \$active,
+            'reprotect'   => \$reprotect,
+            'format=s'    => \$format,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+    $format = lc($format // 'json');
+
+    my $tok = token();
+    my $st = eval {
+        Azure::Recovery::Replication::collect_status($tok, $sub,
+            rg => $rg, vault => $vault, all_jobs => 1,
+        );
+    };
+    if ($@) {
+        warn "asr jobs failed: $@";
+        exit 1;
+    }
+    my $jobs = $st->{all_jobs};
+    if ($reprotect) {
+        $jobs = $active ? $st->{reprotect_jobs_active} : $st->{reprotect_jobs};
+    } elsif ($active) {
+        $jobs = $st->{active_jobs};
+    }
+    if ($format eq 'text') {
+        for my $j (@$jobs) {
+            print Azure::Recovery::Replication::_format_job_line($j), "\n";
+        }
+        return;
+    }
+    out_json($jobs);
 }
 
 1;

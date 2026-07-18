@@ -7,6 +7,7 @@ arm|subscriptions.md pagination.md
 network|nsg.md nic.md
 compute|vm.md
 monitor|activity-log.md
+recovery|asr.md
 dr|nsg-compare.md vm-compare.md
 # todo
 resource-graph|inventory KQL later

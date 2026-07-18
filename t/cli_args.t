@@ -102,5 +102,18 @@ sub run_cli {
     like($out, qr/usage: azcli activity/, 'activity usage');
 }
 
+{
+    my ($rc, $out) = run_cli('help');
+    like($out, qr/asr status/, 'help mentions asr status');
+    like($out, qr/reprotect/, 'help mentions reprotect');
+}
+
+{
+    my ($rc, $out) = run_cli('asr');
+    isnt($rc, 0, 'asr without subcmd fails');
+    like($out, qr/usage: azcli asr/, 'asr usage');
+}
+
 done_testing();
+
 
