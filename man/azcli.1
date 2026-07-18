@@ -54,6 +54,15 @@
 .Op Fl -format Ar json|text|both
 .Op Fl -ignore-mac
 .Op Fl -ignore-private-ip
+.Nm
+.Cm activity list
+.Op Fl -sub Ar id
+.Op Fl -since Ar iso8601
+.Op Fl -until Ar iso8601
+.Op Fl -offset Ar 1d
+.Op Fl -resource-type Ar all|type
+.Op Fl -format Ar json|text|both
+.Op Fl -summary
 .Sh DESCRIPTION
 .Nm
 obtains an OAuth2 access token for Azure Resource Manager
@@ -64,6 +73,12 @@ Primary use: list and compare Network Security Groups
 and virtual machines
 .Pq with NIC MAC, private IP, size, disks
 in the same subscription across two regions for disaster recovery checks.
+.Cm activity list
+reads the subscription Activity Log
+.Pq control-plane journal: start/stop/deallocate and other management ops
+with default
+.Fl -resource-type Ar all
+and a default window of the last day.
 .Pp
 JSON is written to stdout.
 Progress and auth prompts go to stderr.

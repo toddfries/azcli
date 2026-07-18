@@ -29,17 +29,19 @@ use Azure::Network::NIC;
 use Azure::Compute::VM;
 use Azure::Diff::NSG;
 use Azure::Diff::VM;
+use Azure::Monitor::Activity;
 
 my $cmd = shift @ARGV // 'help';
 my %dispatch = (
-    help    => \&cmd_help,
-    login   => \&cmd_login,
-    logout  => \&cmd_logout,
-    token   => \&cmd_token,
-    subs    => \&cmd_subs,
-    nsg     => \&cmd_nsg,
-    vm      => \&cmd_vm,
-    version => sub { print "azcli 0.1\n" },
+    help     => \&cmd_help,
+    login    => \&cmd_login,
+    logout   => \&cmd_logout,
+    token    => \&cmd_token,
+    subs     => \&cmd_subs,
+    nsg      => \&cmd_nsg,
+    vm       => \&cmd_vm,
+    activity => \&cmd_activity,
+    version  => sub { print "azcli 0.1\n" },
 );
 
 if (!$dispatch{$cmd}) {
@@ -89,6 +91,13 @@ azcli — Azure ARM read tooling (Perl)
                     [--format json|text|both] [--show-equal] [--summary]
                     [--ignore-mac] [--ignore-private-ip] [--keep-tags]
 
+  azcli activity list [--sub ID]
+                    [--since ISO8601] [--until ISO8601] [--offset 1d]
+                    [--resource-type all|TYPE] [--provider Microsoft.Compute]
+                    [--rg NAME] [--resource-id ARM_ID] [--caller UPN]
+                    [--status Succeeded|Failed|all] [--operation SUBSTR]
+                    [--format json|text|both] [--full] [--summary]
+
   nsg rule-mode:
     name        match by rule name; full body incl. priority (default)
     name-loose  match by name; ignore priority numbers
@@ -98,6 +107,11 @@ azcli — Azure ARM read tooling (Perl)
 
   vm compare: pairs VMs by name / prefixes / map (same as nsg), expands
     NICs (macAddress, private IP, subnet, NSG, accel net), size, disks.
+
+  activity list: subscription Activity Log (control-plane journal).
+    Default --resource-type all (every resource type in the window).
+    Default window: last 1d (override with --offset / --since / --until).
+    Max window 90d. Use --format text for a readable drill timeline.
 
   Tip: always quote shell vars: --sub "$SUB"
        or omit --sub to use conf/azcli.json / AZCLI_SUB
@@ -667,6 +681,126 @@ sub _slim_vm_pair {
         },
         diff_preview => [ @{ $c->{diff_lines} // [] }[0 .. 19] ],
     };
+}
+
+# ---------------------------------------------------------------------------
+# Activity log
+# ---------------------------------------------------------------------------
+
+sub cmd_activity {
+    my $subcmd = shift @_ // '';
+    if ($subcmd eq 'list') { return activity_list(@_); }
+    die "usage: azcli activity list ...\n";
+}
+
+sub activity_list {
+    my @args = @_;
+    my ($sub, $since, $until, $offset, $resource_type, $provider);
+    my ($rg, $resource_id, $caller, $status, $operation);
+    my ($format, $full, $summary);
+    # Defaults: all resource types, JSON output
+    $resource_type = 'all';
+    $format        = 'json';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'            => \$sub,
+            'since=s'          => \$since,
+            'until=s'          => \$until,
+            'offset=s'         => \$offset,
+            'resource-type=s'  => \$resource_type,
+            'provider=s'       => \$provider,
+            'rg=s'             => \$rg,
+            'resource-id=s'    => \$resource_id,
+            'caller=s'         => \$caller,
+            'status=s'         => \$status,
+            'operation=s'      => \$operation,
+            'format=s'         => \$format,
+            'full'             => \$full,
+            'summary'          => \$summary,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+
+    # Explicit default if user passed empty somehow; treat missing as all
+    $resource_type = 'all'
+        if !defined $resource_type || !length $resource_type;
+    $format = lc($format // 'json');
+    unless ($format =~ /^(json|text|both)$/) {
+        die "invalid --format '$format' (json|text|both)\n";
+    }
+
+    my $tok = token();
+    my $result = eval {
+        Azure::Monitor::Activity::list($tok, $sub,
+            since             => $since,
+            until             => $until,
+            offset            => $offset,
+            resource_type     => $resource_type,
+            resource_provider => $provider,
+            resource_group    => $rg,
+            resource_id       => $resource_id,
+            caller            => $caller,
+            status            => $status,
+            operation         => $operation,
+        );
+    };
+    if ($@) {
+        warn "activity list failed: $@";
+        exit 1;
+    }
+
+    if ($summary) {
+        my $sum = {
+            subscriptionId => $result->{subscriptionId},
+            filter         => $result->{filter},
+            time           => $result->{time},
+            resource_type  => $result->{resource_type},
+            summary        => Azure::Monitor::Activity::summarize($result),
+        };
+        if ($format eq 'text' || $format eq 'both') {
+            my $text = Azure::Monitor::Activity::format_text_report(
+                $result, summary_only => 1,
+            );
+            if ($format eq 'text') {
+                print $text;
+                return;
+            }
+            print STDERR $text;
+        }
+        out_json($sum);
+        return;
+    }
+
+    # Default JSON is slim events (readable journal); --full keeps raw ARM events
+    my $out;
+    if ($full) {
+        $out = $result;
+    } else {
+        $out = {
+            subscriptionId => $result->{subscriptionId},
+            filter         => $result->{filter},
+            time           => $result->{time},
+            resource_type  => $result->{resource_type},
+            count          => $result->{count},
+            events         => Azure::Monitor::Activity::slim_events($result->{events}),
+        };
+    }
+
+    if ($format eq 'text' || $format eq 'both') {
+        my $text = Azure::Monitor::Activity::format_text_report(
+            $result, full => $full,
+        );
+        if ($format eq 'text') {
+            print $text;
+            return;
+        }
+        print STDERR $text;
+    }
+    out_json($out);
 }
 
 1;

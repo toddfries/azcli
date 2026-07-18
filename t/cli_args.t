@@ -90,4 +90,17 @@ sub run_cli {
     like($out, qr/required/, 'vm compare required msg');
 }
 
+{
+    my ($rc, $out) = run_cli('help');
+    like($out, qr/activity list/, 'help mentions activity list');
+    like($out, qr/resource-type all/, 'help mentions resource-type all default');
+}
+
+{
+    my ($rc, $out) = run_cli('activity');
+    isnt($rc, 0, 'activity without subcmd fails');
+    like($out, qr/usage: azcli activity/, 'activity usage');
+}
+
 done_testing();
+

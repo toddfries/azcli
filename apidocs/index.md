@@ -6,7 +6,9 @@ auth|oauth2.md scopes.md token-cache.md
 arm|subscriptions.md pagination.md
 network|nsg.md nic.md
 compute|vm.md
+monitor|activity-log.md
 dr|nsg-compare.md vm-compare.md
 # todo
 resource-graph|inventory KQL later
 effective-nsg|NIC applied rules later
+vm-instance-view|power state later
