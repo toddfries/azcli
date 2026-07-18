@@ -66,4 +66,28 @@ sub run_cli {
     like($out, qr/required/, 'nsg compare required msg');
 }
 
+{
+    my ($rc, $out) = run_cli('help');
+    like($out, qr/vm list/, 'help mentions vm list');
+    like($out, qr/vm compare/, 'help mentions vm compare');
+}
+
+{
+    my ($rc, $out) = run_cli('vm');
+    isnt($rc, 0, 'vm without subcmd fails');
+    like($out, qr/usage: azcli vm/, 'vm usage');
+}
+
+{
+    my ($rc, $out) = run_cli('vm', 'get');
+    isnt($rc, 0, 'vm get missing args fails');
+    like($out, qr/required/, 'vm get required msg');
+}
+
+{
+    my ($rc, $out) = run_cli('vm', 'compare');
+    isnt($rc, 0, 'vm compare missing args fails');
+    like($out, qr/required/, 'vm compare required msg');
+}
+
 done_testing();

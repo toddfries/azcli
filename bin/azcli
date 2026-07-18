@@ -25,7 +25,10 @@ use Azure::Auth;
 use Azure::Opts;
 use Azure::Subs;
 use Azure::Network::NSG;
+use Azure::Network::NIC;
+use Azure::Compute::VM;
 use Azure::Diff::NSG;
+use Azure::Diff::VM;
 
 my $cmd = shift @ARGV // 'help';
 my %dispatch = (
@@ -35,6 +38,7 @@ my %dispatch = (
     token   => \&cmd_token,
     subs    => \&cmd_subs,
     nsg     => \&cmd_nsg,
+    vm      => \&cmd_vm,
     version => sub { print "azcli 0.1\n" },
 );
 
@@ -77,12 +81,23 @@ azcli — Azure ARM read tooling (Perl)
                     [--format json|text|both] [--show-equal]
                     [--include-default] [--keep-desc] [--summary]
 
-  rule-mode:
+  azcli vm list   [--sub ID] [--location REGION] [--rg NAME] [--full]
+  azcli vm get    [--sub ID] --rg NAME --name VM [--full]
+  azcli vm compare [--sub ID] --left-location A --right-location B
+                    [--left-prefix P] [--right-prefix P]
+                    [--map leftName=rightName]... [--map-file path.json]
+                    [--format json|text|both] [--show-equal] [--summary]
+                    [--ignore-mac] [--ignore-private-ip] [--keep-tags]
+
+  nsg rule-mode:
     name        match by rule name; full body incl. priority (default)
     name-loose  match by name; ignore priority numbers
     order       sort by priority; LCS on action (ignore name+priority nums)
     semantic    multiset of actions (ignore order, name, priority)
     all         run every mode; matrix of EQ/NE per pair
+
+  vm compare: pairs VMs by name / prefixes / map (same as nsg), expands
+    NICs (macAddress, private IP, subnet, NSG, accel net), size, disks.
 
   Tip: always quote shell vars: --sub "$SUB"
        or omit --sub to use conf/azcli.json / AZCLI_SUB
@@ -381,6 +396,277 @@ sub _slim_pair {
         ];
     }
     return $out;
+}
+
+# ---------------------------------------------------------------------------
+# VM commands
+# ---------------------------------------------------------------------------
+
+sub cmd_vm {
+    my $subcmd = shift @_ // '';
+    if ($subcmd eq 'list')    { return vm_list(@_); }
+    if ($subcmd eq 'get')     { return vm_get(@_); }
+    if ($subcmd eq 'compare') { return vm_compare(@_); }
+    die "usage: azcli vm list|get|compare ...\n";
+}
+
+sub _vm_slim {
+    my ($vm) = @_;
+    my $rg = Azure::Compute::VM::resource_group_from_id($vm->{id} // '');
+    my $props = $vm->{properties} // {};
+    my $hw = $props->{hardwareProfile} // {};
+    my $nics = $vm->{_nics} // [];
+    my @nic_slim = map {
+        my $p = $_->{properties} // {};
+        my @ips = map {
+            my $ip = $_->{properties} // {};
+            $ip->{privateIPAddress} // ''
+        } @{ $p->{ipConfigurations} // [] };
+        {
+            name        => $_->{name},
+            macAddress  => $p->{macAddress} // '',
+            primary     => ($p->{primary} ? \1 : \0),
+            privateIPs  => [ grep { length } @ips ],
+        }
+    } @$nics;
+    return {
+        name          => $vm->{name},
+        location      => $vm->{location},
+        resourceGroup => $rg,
+        id            => $vm->{id},
+        vmSize        => $hw->{vmSize},
+        nicCount      => scalar @{ Azure::Compute::VM::nic_ids($vm) },
+        nics          => \@nic_slim,
+    };
+}
+
+sub vm_list {
+    my @args = @_;
+    my ($sub, $loc, $rg, $full);
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'      => \$sub,
+            'location=s' => \$loc,
+            'rg=s'       => \$rg,
+            'full'       => \$full,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+
+    my $tok = token();
+    my $list = $rg
+        ? Azure::Compute::VM::list_rg($tok, $sub, $rg)
+        : Azure::Compute::VM::list_subscription($tok, $sub);
+    $list = Azure::Compute::VM::filter_location($list, $loc) if $loc;
+
+    my $nics = Azure::Network::NIC::list_subscription($tok, $sub);
+    my $nic_idx = Azure::Network::NIC::index_by_id($nics);
+    Azure::Compute::VM::enrich_list($list, $nic_idx);
+
+    if ($full) {
+        # Drop private enrich key pollution is fine; expose nics as sibling.
+        my @out = map {
+            my %copy = %$_;
+            $copy{nics} = delete $copy{_nics} if exists $copy{_nics};
+            \%copy
+        } @$list;
+        out_json(\@out);
+        return;
+    }
+    out_json([ map { _vm_slim($_) } @$list ]);
+}
+
+sub vm_get {
+    my @args = @_;
+    my ($sub, $rg, $name, $full);
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'  => \$sub,
+            'rg=s'   => \$rg,
+            'name=s' => \$name,
+            'full'   => \$full,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            { sub => $sub, rg => $rg, name => $name },
+            qw(sub rg name),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    my $tok = token();
+    my $vm = Azure::Compute::VM::get($tok, $sub, $rg, $name);
+    my @nic_objs;
+    for my $id (@{ Azure::Compute::VM::nic_ids($vm) }) {
+        my $nrg = Azure::Network::NIC::resource_group_from_id($id);
+        my $nn  = Azure::Network::NIC::basename_from_id($id);
+        push @nic_objs, Azure::Network::NIC::get($tok, $sub, $nrg, $nn)
+            if length $nrg && length $nn;
+    }
+    $vm->{_nics} = \@nic_objs;
+
+    if ($full) {
+        my %copy = %$vm;
+        $copy{nics} = delete $copy{_nics} if exists $copy{_nics};
+        out_json(\%copy);
+        return;
+    }
+    out_json(_vm_slim($vm));
+}
+
+sub vm_compare {
+    my @args = @_;
+    my ($sub, $left, $right, $left_prefix, $right_prefix, $map_file);
+    my ($format, $show_equal, $summary, $ignore_mac, $ignore_private_ip, $keep_tags);
+    my @maps;
+    $format = 'json';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'               => \$sub,
+            'left-location=s'     => \$left,
+            'right-location=s'    => \$right,
+            'left-prefix=s'       => \$left_prefix,
+            'right-prefix=s'      => \$right_prefix,
+            'map=s'               => \@maps,
+            'map-file=s'          => \$map_file,
+            'format=s'            => \$format,
+            'show-equal'          => \$show_equal,
+            'summary'             => \$summary,
+            'ignore-mac'          => \$ignore_mac,
+            'ignore-private-ip'   => \$ignore_private_ip,
+            'keep-tags'           => \$keep_tags,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            {
+                sub              => $sub,
+                'left-location'  => $left,
+                'right-location' => $right,
+            },
+            qw(sub left-location right-location),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    $format = lc($format // 'json');
+    unless ($format =~ /^(json|text|both)$/) {
+        die "invalid --format '$format' (json|text|both)\n";
+    }
+
+    my $name_map = {};
+    if ($map_file) {
+        $name_map = Azure::Diff::VM::load_name_map_file($map_file);
+    }
+    if (@maps) {
+        my $cli_map = Azure::Diff::VM::parse_map_args(@maps);
+        %$name_map = (%$name_map, %$cli_map);
+    }
+
+    my $tok = token();
+    my $all_vms  = Azure::Compute::VM::list_subscription($tok, $sub);
+    my $all_nics = Azure::Network::NIC::list_subscription($tok, $sub);
+    my $nic_idx  = Azure::Network::NIC::index_by_id($all_nics);
+
+    my $L = Azure::Compute::VM::filter_location($all_vms, $left);
+    my $R = Azure::Compute::VM::filter_location($all_vms, $right);
+    Azure::Compute::VM::enrich_list($L, $nic_idx);
+    Azure::Compute::VM::enrich_list($R, $nic_idx);
+
+    my $result = Azure::Diff::VM::compare_regions($L, $R,
+        left_prefix       => $left_prefix,
+        right_prefix      => $right_prefix,
+        name_map          => $name_map,
+        ignore_mac        => $ignore_mac,
+        ignore_private_ip => $ignore_private_ip,
+        keep_tags         => $keep_tags,
+    );
+    $result->{left_location}  = $left;
+    $result->{right_location} = $right;
+    $result->{subscriptionId} = $sub;
+
+    if ($summary) {
+        my $slim = {
+            subscriptionId  => $sub,
+            left_location   => $left,
+            right_location  => $right,
+            only_left_vms   => $result->{only_left_vms},
+            only_right_vms  => $result->{only_right_vms},
+            summary         => $result->{summary},
+            pairing         => $result->{pairing},
+            pair_equal => [
+                map {
+                    +{
+                        pair_key => $_->{pair_key},
+                        left     => $_->{left_name},
+                        right    => $_->{right_name},
+                    }
+                } grep { $_->{equal} } @{ $result->{comparisons} }
+            ],
+            pair_unequal => [
+                map { _slim_vm_pair($_) }
+                grep { !$_->{equal} } @{ $result->{comparisons} }
+            ],
+        };
+        if ($format eq 'text' || $format eq 'both') {
+            my $text = Azure::Diff::VM::format_text_report($result, show_equal => $show_equal);
+            if ($format eq 'text') {
+                print $text;
+                return;
+            }
+            print STDERR $text;
+        }
+        out_json($slim);
+        return;
+    }
+
+    if ($format eq 'text' || $format eq 'both') {
+        my $text = Azure::Diff::VM::format_text_report($result, show_equal => $show_equal);
+        if ($format eq 'text') {
+            print $text;
+            return;
+        }
+        print STDERR $text;
+    }
+    out_json($result);
+}
+
+sub _slim_vm_pair {
+    my ($c) = @_;
+    return {
+        pair_key   => $c->{pair_key},
+        left       => $c->{left_name},
+        right      => $c->{right_name},
+        equal      => $c->{equal} ? \1 : \0,
+        fields     => [ sort keys %{ $c->{field_diff} // {} } ],
+        field_diff => $c->{field_diff},
+        nics => {
+            matched    => $c->{nics}{matched},
+            equal      => $c->{nics}{equal} ? \1 : \0,
+            only_left  => [ map { $_->{name} } @{ $c->{nics}{only_left} // [] } ],
+            only_right => [ map { $_->{name} } @{ $c->{nics}{only_right} // [] } ],
+            nics_diff  => [
+                map {
+                    +{
+                        left  => $_->{left_name},
+                        right => $_->{right_name},
+                        fields => [ sort keys %{ $_->{field_diff} // {} } ],
+                        field_diff => $_->{field_diff},
+                    }
+                } @{ $c->{nics}{nics_diff} // [] }
+            ],
+        },
+        diff_preview => [ @{ $c->{diff_lines} // [] }[0 .. 19] ],
+    };
 }
 
 1;

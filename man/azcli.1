@@ -3,7 +3,7 @@
 .Os
 .Sh NAME
 .Nm azcli
-.Nd read-only Azure Resource Manager helper (NSG DR compare)
+.Nd read-only Azure Resource Manager helper (NSG and VM DR compare)
 .Sh SYNOPSIS
 .Nm
 .Cm login
@@ -33,6 +33,27 @@
 .Fl -right-location Ar region
 .Op Fl -include-default
 .Op Fl -keep-desc
+.Nm
+.Cm vm list
+.Op Fl -sub Ar id
+.Op Fl -location Ar region
+.Op Fl -rg Ar name
+.Op Fl -full
+.Nm
+.Cm vm get
+.Fl -rg Ar name
+.Fl -name Ar vm
+.Op Fl -full
+.Nm
+.Cm vm compare
+.Fl -left-location Ar region
+.Fl -right-location Ar region
+.Op Fl -left-prefix Ar p
+.Op Fl -right-prefix Ar p
+.Op Fl -map Ar left=right
+.Op Fl -format Ar json|text|both
+.Op Fl -ignore-mac
+.Op Fl -ignore-private-ip
 .Sh DESCRIPTION
 .Nm
 obtains an OAuth2 access token for Azure Resource Manager
@@ -40,6 +61,8 @@ obtains an OAuth2 access token for Azure Resource Manager
 and issues read-only REST calls.
 Primary use: list and compare Network Security Groups
 .Pq NSGs
+and virtual machines
+.Pq with NIC MAC, private IP, size, disks
 in the same subscription across two regions for disaster recovery checks.
 .Pp
 JSON is written to stdout.
