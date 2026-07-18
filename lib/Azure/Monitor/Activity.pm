@@ -16,6 +16,7 @@ package Azure::Monitor::Activity;
 use strict;
 use warnings;
 use Azure::Http;
+use Azure::Text;
 use Carp qw(croak);
 use Time::Piece;
 use URI;
@@ -367,52 +368,81 @@ sub format_text_report {
     my @out;
     my $t = $result->{time} // {};
     push @out, 'Activity log';
-    push @out, sprintf('sub=%s  since=%s  until=%s  resource_type=%s  count=%d',
-        $result->{subscriptionId} // '?',
-        $t->{since} // '?',
-        $t->{until} // '?',
-        $result->{resource_type} // 'all',
-        scalar @$events,
+    push @out, Azure::Text::table_lines(
+        rows => [
+            [ 'sub',           $result->{subscriptionId} // '?' ],
+            [ 'since',         $t->{since} // '?' ],
+            [ 'until',         $t->{until} // '?' ],
+            [ 'resource_type', $result->{resource_type} // 'all' ],
+            [ 'count',         scalar @$events ],
+        ],
+        underline => 0,
     );
     if ($opt{summary_only}) {
         my $sum = summarize($result);
-        push @out, 'by_status:';
-        for my $k (sort keys %{ $sum->{by_status} }) {
-            push @out, sprintf('  %-16s %d', $k, $sum->{by_status}{$k});
-        }
-        push @out, 'by_resource_type:';
-        for my $k (sort keys %{ $sum->{by_resource_type} }) {
-            push @out, sprintf('  %-40s %d', $k, $sum->{by_resource_type}{$k});
-        }
-        push @out, 'by_operation (top):';
+        push @out, '';
+        push @out, 'by_status';
+        push @out, Azure::Text::table_lines(
+            header => [qw(STATUS COUNT)],
+            rows => [
+                map { [ $_, $sum->{by_status}{$_} ] }
+                sort keys %{ $sum->{by_status} }
+            ],
+            align => [ 'l', 'r' ],
+        );
+        push @out, '';
+        push @out, 'by_resource_type';
+        push @out, Azure::Text::table_lines(
+            header => [qw(RESOURCE_TYPE COUNT)],
+            rows => [
+                map { [ $_, $sum->{by_resource_type}{$_} ] }
+                sort keys %{ $sum->{by_resource_type} }
+            ],
+            align => [ 'l', 'r' ],
+        );
+        push @out, '';
+        push @out, 'by_operation (top)';
         my @ops = sort { $sum->{by_operation}{$b} <=> $sum->{by_operation}{$a} }
             keys %{ $sum->{by_operation} };
+        my @op_rows;
         for my $k (@ops[0 .. ($#ops > 19 ? 19 : $#ops)]) {
-            push @out, sprintf('  %4d  %s', $sum->{by_operation}{$k}, $k);
+            push @op_rows, [ $sum->{by_operation}{$k}, $k ];
         }
+        push @out, Azure::Text::table_lines(
+            header => [qw(COUNT OPERATION)],
+            rows   => \@op_rows,
+            align  => [ 'r', 'l' ],
+        );
         return join("\n", @out) . "\n";
     }
 
     push @out, '';
+    my @header = qw(TIME STATUS OPERATION CALLER TYPE RG NAME);
+    push @header, qw(RESOURCE_ID CORRELATION) if $full;
+    my @rows;
     for my $ev (@$events) {
         my $s = slim_event($ev);
-        push @out, sprintf('%s  %-10s  %s',
+        my @row = (
             $s->{eventTimestamp} // '?',
             $s->{status} // '?',
             $s->{operation} // '?',
-        );
-        push @out, sprintf('  caller=%s  type=%s  rg=%s  name=%s',
             $s->{caller} || '-',
             $s->{resourceType} || '-',
             $s->{resourceGroup} || '-',
             $s->{resourceName} || '-',
         );
-        if ($full && length($s->{resourceId} // '')) {
-            push @out, '  id=' . $s->{resourceId};
+        if ($full) {
+            push @row, $s->{resourceId} || '-', $s->{correlationId} || '-';
         }
-        if ($full && length($s->{correlationId} // '')) {
-            push @out, '  correlationId=' . $s->{correlationId};
-        }
+        push @rows, \@row;
+    }
+    if (@rows) {
+        push @out, Azure::Text::table_lines(
+            header => \@header,
+            rows   => \@rows,
+        );
+    } else {
+        push @out, '(no events)';
     }
     return join("\n", @out) . "\n";
 }

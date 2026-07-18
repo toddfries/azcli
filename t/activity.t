@@ -191,9 +191,10 @@ sub ev {
     };
     my $text = Azure::Monitor::Activity::format_text_report($result);
     like($text, qr/Activity log/, 'text header');
-    like($text, qr/resource_type=all/, 'text shows all default');
+    like($text, qr/resource_type\s+all/, 'text shows all default');
     like($text, qr/deallocate/, 'text has op');
-    like($text, qr/count=2/, 'text count');
+    like($text, qr/count\s+2/, 'text count');
+    like($text, qr/^TIME\s+STATUS\s+OPERATION/m, 'event table header');
 
     my $sum = Azure::Monitor::Activity::summarize($result);
     is($sum->{count}, 2, 'summary count');

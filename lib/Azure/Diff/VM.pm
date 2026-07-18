@@ -18,6 +18,7 @@ use warnings;
 use JSON qw(to_json decode_json);
 use Carp qw(croak);
 use Azure::Network::NIC;
+use Azure::Text;
 use Azure::Diff::NSG ();    # pair_key_for, load_name_map_file, parse_map_args
 
 # ---------------------------------------------------------------------------
@@ -552,29 +553,47 @@ sub format_text_report {
     my @out;
     if ($result->{comparisons}) {
         push @out, 'VM region compare';
-        push @out, sprintf('sub=%s  %s ↔ %s',
-            $result->{subscriptionId} // '?',
-            $result->{left_location} // '?',
-            $result->{right_location} // '?');
-        push @out, sprintf(
-            'paired=%d equal=%d unequal=%d only_left_vms=%d only_right_vms=%d',
-            $result->{summary}{paired} // 0,
-            $result->{summary}{equal_pairs} // 0,
-            $result->{summary}{unequal_pairs} // 0,
-            scalar @{ $result->{only_left_vms} // [] },
-            scalar @{ $result->{only_right_vms} // [] },
+        my @meta = (
+            [ 'sub',        $result->{subscriptionId} // '?' ],
+            [ 'left',       $result->{left_location} // '?' ],
+            [ 'right',      $result->{right_location} // '?' ],
+            [ 'paired',     $result->{summary}{paired} // 0 ],
+            [ 'equal',      $result->{summary}{equal_pairs} // 0 ],
+            [ 'unequal',    $result->{summary}{unequal_pairs} // 0 ],
+            [ 'only_left',  scalar @{ $result->{only_left_vms} // [] } ],
+            [ 'only_right', scalar @{ $result->{only_right_vms} // [] } ],
         );
         my $pair = $result->{pairing} // {};
         if ($pair->{ignore_mac} || $pair->{ignore_private_ip}) {
-            push @out, sprintf('options: ignore_mac=%s ignore_private_ip=%s',
-                $pair->{ignore_mac} ? '1' : '0',
-                $pair->{ignore_private_ip} ? '1' : '0');
+            push @meta,
+                [ 'ignore_mac',        $pair->{ignore_mac} ? '1' : '0' ],
+                [ 'ignore_private_ip', $pair->{ignore_private_ip} ? '1' : '0' ];
         }
+        push @out, Azure::Text::table_lines(rows => \@meta, underline => 0);
         if (@{ $result->{only_left_vms} // [] }) {
             push @out, 'only left VMs: ' . join(', ', @{ $result->{only_left_vms} });
         }
         if (@{ $result->{only_right_vms} // [] }) {
             push @out, 'only right VMs: ' . join(', ', @{ $result->{only_right_vms} });
+        }
+        my @prows;
+        for my $c (@{ $result->{comparisons} }) {
+            push @prows, [
+                $c->{pair_key} // $c->{left_name} // '?',
+                $c->{equal} ? 'EQUAL' : 'DIFF',
+                $c->{left_name} // '',
+                $c->{right_name} // '',
+                $c->{left_location} // '',
+                $c->{right_location} // '',
+            ];
+        }
+        if (@prows) {
+            push @out, '';
+            push @out, 'pairs';
+            push @out, Azure::Text::table_lines(
+                header => [qw(PAIR STATUS LEFT RIGHT LEFT_LOC RIGHT_LOC)],
+                rows   => \@prows,
+            );
         }
         push @out, '';
         for my $c (@{ $result->{comparisons} }) {
@@ -591,13 +610,35 @@ sub _format_pair_text {
     my ($c, %opt) = @_;
     my @out;
     my $eq = $c->{equal} ? 'EQUAL' : 'DIFF';
-    push @out, sprintf('=== %s  [%s]', $c->{pair_key} // $c->{left_name}, $eq);
-    push @out, sprintf('--- %s @ %s', $c->{left_name}, $c->{left_location} // '');
-    push @out, sprintf('+++ %s @ %s', $c->{right_name}, $c->{right_location} // '');
+    push @out, Azure::Text::table_lines(
+        rows => [
+            [ 'pair',   $c->{pair_key} // $c->{left_name} // '?' ],
+            [ 'status', $eq ],
+            [ 'left',   sprintf('%s @ %s', $c->{left_name} // '', $c->{left_location} // '') ],
+            [ 'right',  sprintf('%s @ %s', $c->{right_name} // '', $c->{right_location} // '') ],
+        ],
+        underline => 0,
+    );
     if ($c->{equal} && !($opt{show_equal} // 0)) {
         push @out, '  (no differences)';
     } else {
-        push @out, @{ $c->{diff_lines} // [] };
+        # Align top-level @@ field lines as FIELD / LEFT / RIGHT when possible
+        my @field_rows;
+        my @other;
+        for my $line (@{ $c->{diff_lines} // [] }) {
+            if ($line =~ /^@@\s+(\S+):\s+(.*?)\s+=>\s+(.*)$/) {
+                push @field_rows, [ $1, $2, $3 ];
+            } else {
+                push @other, $line;
+            }
+        }
+        if (@field_rows) {
+            push @out, Azure::Text::table_lines(
+                header => [qw(FIELD LEFT RIGHT)],
+                rows   => \@field_rows,
+            );
+        }
+        push @out, @other if @other;
     }
     return join("\n", @out);
 }

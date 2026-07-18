@@ -229,7 +229,59 @@ use Azure::Recovery::Replication;
     like($text, qr/Disk sync/, 'disk section');
     like($text, qr/vm-db01/, 'vm name');
     like($text, qr/42%/, 'progress');
-    like($text, qr/pending_src/, 'pending');
+    like($text, qr/PEND_SRC_MB|pending_src|120\.5/, 'pending source');
+    like($text, qr/^STATE\s+SCENARIO/m, 'job table header aligned');
+    like($text, qr/^NAME\s+STATE\s+HEALTH/m, 'item table header aligned');
+}
+
+{
+    my $items = [
+        {
+            friendlyName => 'short',
+            protectionState => 'Protected',
+            replicationHealth => 'Normal',
+            currentScenario => '',
+            monitoringPct => undef,
+            rpoSeconds => 30,
+            resourceGroup => 'rg',
+            vault => 'v',
+            primaryFabric => 'eastus',
+            recoveryFabric => 'westus',
+            instanceType => 'A2A',
+            diskCount => 1,
+            disks => [
+                { diskName => 'os', diskState => 'Protected', pct => 100,
+                  pendingSourceMB => 0, pendingStagingMB => 0, resyncRequired => 0 },
+            ],
+        },
+        {
+            friendlyName => 'very-long-vm-name-here',
+            protectionState => 'Reprotecting',
+            replicationHealth => 'Warning',
+            currentScenario => 'Reprotect',
+            monitoringPct => 5,
+            rpoSeconds => undef,
+            pendingSourceMB => 1.5,
+            pendingStagingMB => 2.5,
+            resourceGroup => 'rg-long',
+            vault => 'vault1',
+            primaryFabric => 'centralus',
+            recoveryFabric => 'eastus2',
+            instanceType => 'A2A',
+            diskCount => 1,
+            disks => [],
+        },
+    ];
+    my $text = Azure::Recovery::Replication::format_items_text($items, title => 'ASR items');
+    like($text, qr/^NAME\s+STATE\s+HEALTH/m, 'items header');
+    my @lines = split /\n/, $text;
+    my ($hdr) = grep { /^NAME\s+STATE\s+HEALTH/ } @lines;
+    ok($hdr, 'found items header line');
+    my $state_idx = index($hdr, 'STATE');
+    my @item_lines = grep { /^(short|very-long)/ } @lines;
+    is(scalar @item_lines, 2, 'two item data rows');
+    is(index($item_lines[0], 'Protected'), $state_idx, 'short row STATE aligned');
+    is(index($item_lines[1], 'Reprotecting'), $state_idx, 'long row STATE aligned');
 }
 
 # --- InMageRcm-style resync fields ---

@@ -17,6 +17,7 @@ use strict;
 use warnings;
 use JSON qw(to_json decode_json);
 use Carp qw(croak);
+use Azure::Text;
 
 our @RULE_MODES = qw(name name-loose order semantic);
 
@@ -651,33 +652,61 @@ sub format_text_report {
     my ($result, %opt) = @_;
     my @out;
     if ($result->{comparisons}) {
-        # region-level
-        push @out, sprintf('NSG region compare  rule_mode=%s',
-            $result->{summary}{rule_mode} // '?');
-        push @out, sprintf('sub=%s  %s ↔ %s',
-            $result->{subscriptionId} // '?',
-            $result->{left_location} // '?',
-            $result->{right_location} // '?');
-        push @out, sprintf('paired=%d equal=%d unequal=%d only_left_nsgs=%d only_right_nsgs=%d',
-            $result->{summary}{paired} // 0,
-            $result->{summary}{equal_pairs} // 0,
-            $result->{summary}{unequal_pairs} // 0,
-            scalar @{ $result->{only_left_nsgs} // [] },
-            scalar @{ $result->{only_right_nsgs} // [] },
+        push @out, 'NSG region compare';
+        push @out, Azure::Text::table_lines(
+            rows => [
+                [ 'rule_mode',  $result->{summary}{rule_mode} // '?' ],
+                [ 'sub',        $result->{subscriptionId} // '?' ],
+                [ 'left',       $result->{left_location} // '?' ],
+                [ 'right',      $result->{right_location} // '?' ],
+                [ 'paired',     $result->{summary}{paired} // 0 ],
+                [ 'equal',      $result->{summary}{equal_pairs} // 0 ],
+                [ 'unequal',    $result->{summary}{unequal_pairs} // 0 ],
+                [ 'only_left',  scalar @{ $result->{only_left_nsgs} // [] } ],
+                [ 'only_right', scalar @{ $result->{only_right_nsgs} // [] } ],
+            ],
+            underline => 0,
         );
         if ($result->{summary}{by_mode}) {
-            push @out, 'by_mode:';
-            for my $m (@RULE_MODES) {
-                my $bm = $result->{summary}{by_mode}{$m} // {};
-                push @out, sprintf('  %-12s equal=%d unequal=%d',
-                    $m, $bm->{equal_pairs} // 0, $bm->{unequal_pairs} // 0);
-            }
+            push @out, '';
+            push @out, 'by_mode';
+            push @out, Azure::Text::table_lines(
+                header => [qw(MODE EQUAL UNEQUAL)],
+                rows => [
+                    map {
+                        my $bm = $result->{summary}{by_mode}{$_} // {};
+                        [ $_, $bm->{equal_pairs} // 0, $bm->{unequal_pairs} // 0 ]
+                    } @RULE_MODES
+                ],
+                align => [ 'l', 'r', 'r' ],
+            );
         }
         if (@{ $result->{only_left_nsgs} // [] }) {
             push @out, 'only left NSGs: ' . join(', ', @{ $result->{only_left_nsgs} });
         }
         if (@{ $result->{only_right_nsgs} // [] }) {
             push @out, 'only right NSGs: ' . join(', ', @{ $result->{only_right_nsgs} });
+        }
+        # Pair summary table (aligned)
+        my @prows;
+        for my $c (@{ $result->{comparisons} }) {
+            push @prows, [
+                $c->{pair_key} // $c->{left_name} // '?',
+                $c->{equal} ? 'EQUAL' : 'DIFF',
+                $c->{left_name} // '',
+                $c->{right_name} // '',
+                $c->{rule_mode} // $c->{mode} // '?',
+                $c->{matched} // '',
+            ];
+        }
+        if (@prows) {
+            push @out, '';
+            push @out, 'pairs';
+            push @out, Azure::Text::table_lines(
+                header => [qw(PAIR STATUS LEFT RIGHT MODE MATCHED)],
+                rows   => \@prows,
+                align  => [ 'l', 'l', 'l', 'l', 'l', 'r' ],
+            );
         }
         push @out, '';
         for my $c (@{ $result->{comparisons} }) {
@@ -695,12 +724,22 @@ sub _format_pair_text {
     my @out;
     my $eq = $c->{equal} ? 'EQUAL' : 'DIFF';
     if ($c->{rule_mode} && $c->{rule_mode} eq 'all') {
-        my $bits = join(' ', map {
-            sprintf('%s=%s', $_, $c->{mode_equal}{$_} ? 'EQ' : 'NE')
-        } @RULE_MODES);
-        push @out, sprintf('=== %s  [%s]  %s', $c->{pair_key} // $c->{left_name}, $eq, $bits);
-        push @out, sprintf('--- %s @ %s', $c->{left_name}, $c->{left_location} // '');
-        push @out, sprintf('+++ %s @ %s', $c->{right_name}, $c->{right_location} // '');
+        my @mode_bits = map {
+            [ $_, $c->{mode_equal}{$_} ? 'EQ' : 'NE' ]
+        } @RULE_MODES;
+        push @out, sprintf('=== %s  [%s]', $c->{pair_key} // $c->{left_name}, $eq);
+        push @out, Azure::Text::table_lines(
+            header => [qw(MODE RESULT)],
+            rows   => \@mode_bits,
+            indent => '  ',
+        );
+        push @out, Azure::Text::table_lines(
+            rows => [
+                [ '---', $c->{left_name} // '',  '@', $c->{left_location} // '' ],
+                [ '+++', $c->{right_name} // '', '@', $c->{right_location} // '' ],
+            ],
+            underline => 0,
+        );
         for my $m (@RULE_MODES) {
             my $mc = $c->{modes}{$m} // {};
             next if $mc->{equal} && !($opt{show_equal} // 0);
@@ -709,14 +748,17 @@ sub _format_pair_text {
             push @out, @{ $mc->{diff_lines} // [] };
         }
     } else {
-        push @out, sprintf('=== %s  [%s]  mode=%s matched=%s',
-            $c->{pair_key} // $c->{left_name},
-            $eq,
-            $c->{rule_mode} // $c->{mode} // '?',
-            $c->{matched} // 0,
+        push @out, Azure::Text::table_lines(
+            rows => [
+                [ 'pair',    $c->{pair_key} // $c->{left_name} // '?' ],
+                [ 'status',  $eq ],
+                [ 'mode',    $c->{rule_mode} // $c->{mode} // '?' ],
+                [ 'matched', $c->{matched} // 0 ],
+                [ 'left',    sprintf('%s @ %s', $c->{left_name} // '', $c->{left_location} // '') ],
+                [ 'right',   sprintf('%s @ %s', $c->{right_name} // '', $c->{right_location} // '') ],
+            ],
+            underline => 0,
         );
-        push @out, sprintf('--- %s @ %s', $c->{left_name}, $c->{left_location} // '');
-        push @out, sprintf('+++ %s @ %s', $c->{right_name}, $c->{right_location} // '');
         if ($c->{equal} && !($opt{show_equal} // 0)) {
             push @out, '  (no differences)';
         } else {

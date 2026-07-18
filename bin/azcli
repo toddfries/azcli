@@ -962,14 +962,19 @@ sub asr_items {
     }
     my $items = $attention ? $st->{sync_items} : $st->{all_items};
     if ($format eq 'text') {
-        my $fake = {
-            subscriptionId => $st->{subscriptionId},
-            summary => $st->{summary},
-            errors => $st->{errors},
-            reprotect_jobs_active => [],
-            sync_items => $items,
-        };
-        print Azure::Recovery::Replication::format_status_text($fake);
+        print Azure::Recovery::Replication::format_items_text(
+            $items,
+            title => sprintf(
+                'ASR items  sub=%s  count=%d%s',
+                $st->{subscriptionId} // '?',
+                scalar @$items,
+                $attention ? '  (attention only)' : '',
+            ),
+            disks => 1,
+            empty => $attention
+                ? '(none — no items need attention)'
+                : '(none)',
+        );
         return;
     }
     out_json($items);
@@ -1012,9 +1017,14 @@ sub asr_jobs {
         $jobs = $st->{active_jobs};
     }
     if ($format eq 'text') {
-        for my $j (@$jobs) {
-            print Azure::Recovery::Replication::_format_job_line($j), "\n";
-        }
+        print Azure::Recovery::Replication::format_jobs_text(
+            $jobs,
+            title => sprintf(
+                'ASR jobs  sub=%s  count=%d',
+                $st->{subscriptionId} // '?',
+                scalar @$jobs,
+            ),
+        );
         return;
     }
     out_json($jobs);

@@ -17,6 +17,7 @@ use strict;
 use warnings;
 use Azure::Http;
 use Azure::Recovery::Vault;
+use Azure::Text;
 use Carp qw(croak);
 use Time::Piece;
 
@@ -439,94 +440,17 @@ sub collect_status {
     };
 }
 
-sub format_status_text {
-    my ($st, %opt) = @_;
-    my @out;
-    my $now = gmtime()->strftime('%Y-%m-%dT%H:%M:%SZ');
-    my $sum = $st->{summary} // {};
-    push @out, "ASR status  $now";
-    push @out, sprintf(
-        'sub=%s  vaults=%d  items=%d (attention=%d)  jobs_active=%d  reprotect_active=%d',
-        $st->{subscriptionId} // '?',
-        $sum->{vaults} // 0,
-        $sum->{items_total} // 0,
-        $sum->{items_attention} // 0,
-        $sum->{jobs_active} // 0,
-        $sum->{reprotect_jobs_active} // 0,
-    );
+# ---------------------------------------------------------------------------
+# Column-aligned text (Azure::Text)
+# ---------------------------------------------------------------------------
 
-    if (@{ $st->{errors} // [] }) {
-        push @out, '';
-        push @out, 'ERRORS:';
-        for my $e (@{ $st->{errors} }) {
-            my $msg = $e->{error} // '';
-            $msg =~ s/\s+/ /g;
-            $msg = substr($msg, 0, 200) if length $msg > 200;
-            push @out, sprintf('  ! %s/%s [%s] %s',
-                $e->{rg} // '?', $e->{vault} // '?', $e->{what} // '?', $msg);
-        }
-    }
-
-    push @out, '';
-    push @out, '=== Reprotect jobs (active) ===';
-    my $rj = $st->{reprotect_jobs_active} // [];
-    if (!@$rj) {
-        push @out, '  (none)';
-    } else {
-        for my $j (@$rj) {
-            push @out, _format_job_line($j);
-            for my $t (@{ $j->{tasks} // [] }) {
-                next if ($t->{state} // '') =~ /^(Succeeded|Skipped)$/i && !($opt{show_done_tasks});
-                push @out, sprintf('      task %-12s %s',
-                    $t->{state} // '?', $t->{name} // '');
-            }
-        }
-    }
-
-    if ($opt{show_all_reprotect}) {
-        push @out, '';
-        push @out, '=== Reprotect jobs (recent, all states) ===';
-        my $n = 0;
-        for my $j (@{ $st->{reprotect_jobs} // [] }) {
-            last if $n++ >= 20;
-            push @out, _format_job_line($j);
-        }
-        push @out, '  (none)' unless $n;
-    }
-
-    push @out, '';
-    push @out, '=== Disk sync / replication (attention) ===';
-    my $items = $st->{sync_items} // [];
-    if (!@$items) {
-        push @out, '  (none — all items steady Protected / Normal)';
-    } else {
-        for my $it (@$items) {
-            push @out, _format_item_line($it);
-            for my $d (@{ $it->{disks} // [] }) {
-                push @out, _format_disk_line($d);
-            }
-        }
-    }
-
-    if ($opt{show_active_jobs}) {
-        push @out, '';
-        push @out, '=== All active ASR jobs ===';
-        my $aj = $st->{active_jobs} // [];
-        if (!@$aj) {
-            push @out, '  (none)';
-        } else {
-            for my $j (@$aj) {
-                push @out, _format_job_line($j);
-            }
-        }
-    }
-
-    return join("\n", @out) . "\n";
+sub _job_header {
+    return [qw(STATE SCENARIO FRIENDLY TARGET RG VAULT START)];
 }
 
-sub _format_job_line {
+sub _job_row {
     my ($j) = @_;
-    return sprintf('  [%s] %-12s  %s  target=%s  vault=%s/%s  start=%s',
+    return [
         $j->{state} // '?',
         $j->{scenarioName} // '?',
         $j->{friendlyName} // '',
@@ -534,49 +458,231 @@ sub _format_job_line {
         $j->{resourceGroup} // '?',
         $j->{vault} // '?',
         $j->{startTime} // '',
+    ];
+}
+
+sub _item_header {
+    return [qw(NAME STATE HEALTH SCENARIO MON RPO PEND_SRC_MB PEND_STG_MB DISKS RG VAULT PRIMARY RECOVERY TYPE)];
+}
+
+sub _item_row {
+    my ($it) = @_;
+    my $pct = defined $it->{monitoringPct} ? sprintf('%d%%', $it->{monitoringPct}) : '-';
+    my $rpo = defined $it->{rpoSeconds} ? $it->{rpoSeconds} . 's' : '-';
+    my $ps  = defined $it->{pendingSourceMB}  ? sprintf('%.1f', $it->{pendingSourceMB})  : '-';
+    my $pg  = defined $it->{pendingStagingMB} ? sprintf('%.1f', $it->{pendingStagingMB}) : '-';
+    return [
+        $it->{friendlyName} // $it->{name} // '?',
+        $it->{protectionState} // '?',
+        $it->{replicationHealth} // '-',
+        $it->{currentScenario} || '-',
+        $pct,
+        $rpo,
+        $ps,
+        $pg,
+        $it->{diskCount} // scalar @{ $it->{disks} // [] },
+        $it->{resourceGroup} // '?',
+        $it->{vault} // '?',
+        $it->{primaryFabric} // '-',
+        $it->{recoveryFabric} // '-',
+        $it->{instanceType} // '-',
+    ];
+}
+
+sub _disk_header {
+    return [qw(DISK STATE PCT PEND_SRC_MB PEND_STG_MB RESYNC JOB)];
+}
+
+sub _disk_row {
+    my ($d) = @_;
+    return [
+        $d->{diskName} // '?',
+        $d->{diskState} // '-',
+        defined $d->{pct} ? sprintf('%d%%', $d->{pct}) : '-',
+        defined $d->{pendingSourceMB}  ? sprintf('%.1f', $d->{pendingSourceMB})  : '-',
+        defined $d->{pendingStagingMB} ? sprintf('%.1f', $d->{pendingStagingMB}) : '-',
+        defined $d->{resyncRequired} ? ($d->{resyncRequired} ? 'yes' : 'no') : '-',
+        $d->{monitoringJobType} || '-',
+    ];
+}
+
+sub format_jobs_text {
+    my ($jobs, %opt) = @_;
+    $jobs = [] unless ref $jobs eq 'ARRAY';
+    my @out;
+    push @out, $opt{title} if $opt{title};
+    if (!@$jobs) {
+        push @out, ($opt{indent} // '') . '(none)';
+        return join("\n", @out) . "\n";
+    }
+    my @rows = map { _job_row($_) } @$jobs;
+    push @out, Azure::Text::table_lines(
+        header => _job_header(),
+        rows   => \@rows,
+        indent => $opt{indent} // '',
+        align  => [ ('l') x 7 ],
     );
+    return join("\n", @out) . "\n";
+}
+
+# Items table; optionally expand disks under each item (aligned as their own table).
+sub format_items_text {
+    my ($items, %opt) = @_;
+    $items = [] unless ref $items eq 'ARRAY';
+    my @out;
+    push @out, $opt{title} if $opt{title};
+    if (!@$items) {
+        push @out, ($opt{indent} // '') . ($opt{empty} // '(none)');
+        return join("\n", @out) . "\n";
+    }
+    my @rows = map { _item_row($_) } @$items;
+    push @out, Azure::Text::table_lines(
+        header => _item_header(),
+        rows   => \@rows,
+        indent => $opt{indent} // '',
+        align  => [
+            'l', 'l', 'l', 'l',
+            'r', 'r', 'r', 'r', 'r',
+            'l', 'l', 'l', 'l', 'l',
+        ],
+    );
+
+    if ($opt{disks} // 1) {
+        for my $it (@$items) {
+            my $disks = $it->{disks} // [];
+            next unless @$disks;
+            push @out, '';
+            push @out, sprintf('%sdisks for %s:',
+                $opt{indent} // '',
+                $it->{friendlyName} // $it->{name} // '?');
+            push @out, Azure::Text::table_lines(
+                header => _disk_header(),
+                rows   => [ map { _disk_row($_) } @$disks ],
+                indent => ($opt{indent} // '') . '  ',
+                align  => [ 'l', 'l', 'r', 'r', 'r', 'l', 'l' ],
+            );
+        }
+    }
+    return join("\n", @out) . "\n";
+}
+
+sub format_status_text {
+    my ($st, %opt) = @_;
+    my @out;
+    my $now = gmtime()->strftime('%Y-%m-%dT%H:%M:%SZ');
+    my $sum = $st->{summary} // {};
+    push @out, "ASR status  $now";
+    push @out, Azure::Text::table_lines(
+        rows => [
+            [ 'sub',              $st->{subscriptionId} // '?' ],
+            [ 'vaults',           $sum->{vaults} // 0 ],
+            [ 'items_total',      $sum->{items_total} // 0 ],
+            [ 'items_attention',  $sum->{items_attention} // 0 ],
+            [ 'jobs_active',      $sum->{jobs_active} // 0 ],
+            [ 'reprotect_active', $sum->{reprotect_jobs_active} // 0 ],
+        ],
+        underline => 0,
+        sep => '  ',
+    );
+
+    if (@{ $st->{errors} // [] }) {
+        push @out, '';
+        push @out, 'ERRORS';
+        push @out, Azure::Text::table_lines(
+            header => [qw(RG VAULT WHAT ERROR)],
+            rows => [
+                map {
+                    my $msg = $_->{error} // '';
+                    $msg =~ s/\s+/ /g;
+                    $msg = substr($msg, 0, 240) if length $msg > 240;
+                    [ $_->{rg} // '?', $_->{vault} // '?', $_->{what} // '?', $msg ]
+                } @{ $st->{errors} }
+            ],
+        );
+    }
+
+    push @out, '';
+    push @out, '=== Reprotect jobs (active) ===';
+    my $rj = $st->{reprotect_jobs_active} // [];
+    if (!@$rj) {
+        push @out, '(none)';
+    } else {
+        chomp(my $block = format_jobs_text($rj));
+        push @out, $block;
+        # Active task lines under each job (small secondary table)
+        for my $j (@$rj) {
+            my @tasks = grep {
+                my $stt = $_->{state} // '';
+                $opt{show_done_tasks} || $stt !~ /^(Succeeded|Skipped)$/i
+            } @{ $j->{tasks} // [] };
+            next unless @tasks;
+            push @out, sprintf('  tasks @ %s / %s:',
+                $j->{targetObjectName} // '-', $j->{scenarioName} // '?');
+            push @out, Azure::Text::table_lines(
+                header => [qw(STATE TASK)],
+                rows   => [ map { [ $_->{state} // '?', $_->{name} // '' ] } @tasks ],
+                indent => '  ',
+            );
+        }
+    }
+
+    if ($opt{show_all_reprotect}) {
+        push @out, '';
+        push @out, '=== Reprotect jobs (recent, all states) ===';
+        my @recent = @{ $st->{reprotect_jobs} // [] };
+        @recent = @recent[0 .. 19] if @recent > 20;
+        if (!@recent) {
+            push @out, '(none)';
+        } else {
+            chomp(my $block = format_jobs_text(\@recent));
+            push @out, $block;
+        }
+    }
+
+    push @out, '';
+    push @out, '=== Disk sync / replication (attention) ===';
+    my $items = $st->{sync_items} // [];
+    if (!@$items) {
+        push @out, '(none — all items steady Protected / Normal)';
+    } else {
+        chomp(my $block = format_items_text($items, disks => 1));
+        push @out, $block;
+    }
+
+    if ($opt{show_active_jobs}) {
+        push @out, '';
+        push @out, '=== All active ASR jobs ===';
+        my $aj = $st->{active_jobs} // [];
+        if (!@$aj) {
+            push @out, '(none)';
+        } else {
+            chomp(my $block = format_jobs_text($aj));
+            push @out, $block;
+        }
+    }
+
+    return join("\n", @out) . "\n";
+}
+
+# Back-compat single-line helpers (now column-padded within a 1-row table).
+sub _format_job_line {
+    my ($j) = @_;
+    my ($line) = Azure::Text::table_lines(rows => [ _job_row($j) ], underline => 0);
+    return $line // '';
 }
 
 sub _format_item_line {
     my ($it) = @_;
-    my $pct = defined $it->{monitoringPct} ? sprintf('%d%%', $it->{monitoringPct}) : '-';
-    my $rpo = defined $it->{rpoSeconds} ? $it->{rpoSeconds} . 's' : '-';
-    my $sc  = $it->{currentScenario} || '-';
-    my $pend = '';
-    if (defined $it->{pendingSourceMB} || defined $it->{pendingStagingMB}) {
-        $pend = sprintf(' pending_src=%.1fMB pending_stg=%.1fMB',
-            $it->{pendingSourceMB} // 0,
-            $it->{pendingStagingMB} // 0);
-    }
-    return sprintf(
-        '  %-20s  state=%-18s  health=%-10s  scenario=%s  mon=%s rpo=%s  vault=%s/%s%s',
-        $it->{friendlyName} // $it->{name} // '?',
-        $it->{protectionState} // '?',
-        $it->{replicationHealth} // '-',
-        $sc,
-        $pct,
-        $rpo,
-        $it->{resourceGroup} // '?',
-        $it->{vault} // '?',
-        $pend,
-    );
+    my ($line) = Azure::Text::table_lines(rows => [ _item_row($it) ], underline => 0);
+    return $line // '';
 }
 
 sub _format_disk_line {
     my ($d) = @_;
-    my $pct = defined $d->{pct} ? sprintf('%d%%', $d->{pct}) : '-';
-    my $ps = defined $d->{pendingSourceMB} ? sprintf('%.1f', $d->{pendingSourceMB}) : '-';
-    my $pg = defined $d->{pendingStagingMB} ? sprintf('%.1f', $d->{pendingStagingMB}) : '-';
-    return sprintf(
-        '      disk %-24s  state=%-22s  pct=%-4s  pending_src=%sMB pending_stg=%sMB  resync=%s  job=%s',
-        $d->{diskName} // '?',
-        $d->{diskState} // '-',
-        $pct,
-        $ps,
-        $pg,
-        defined $d->{resyncRequired} ? ($d->{resyncRequired} ? 'yes' : 'no') : '-',
-        $d->{monitoringJobType} || '-',
+    my ($line) = Azure::Text::table_lines(
+        rows => [ _disk_row($d) ], underline => 0, indent => '  ',
     );
+    return $line // '';
 }
 
 1;
