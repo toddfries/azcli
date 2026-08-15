@@ -86,8 +86,11 @@ azcli — Azure ARM read tooling (Perl)
                     [--format json|text|both] [--show-equal]
                     [--include-default] [--keep-desc] [--summary]
 
-  azcli vm list   [--sub ID] [--location REGION] [--rg NAME] [--full]
-  azcli vm get    [--sub ID] --rg NAME --name VM [--full]
+  azcli vm list   [--sub ID] [--location REGION] [--rg NAME] [--full] [--status]
+  azcli vm get    [--sub ID] --rg NAME --name VM [--full] [--status]
+  azcli vm status [--sub ID] [--location REGION] [--rg NAME]
+                    [--power online|offline|running|deallocated|all]
+                    [--format text|json|both]
   azcli vm compare [--sub ID] --left-location A --right-location B
                     [--left-prefix P] [--right-prefix P]
                     [--map leftName=rightName]... [--map-file path.json]
@@ -118,6 +121,9 @@ azcli — Azure ARM read tooling (Perl)
 
   vm compare: pairs VMs by name / prefixes / map (same as nsg), expands
     NICs (macAddress, private IP, subnet, NSG, accel net), size, disks.
+
+  vm status: realtime power + agent/health telemetry (instanceView / statusOnly).
+    Default --format text. Watch: while :; do clear; ./bin/azcli vm status; sleep 30; done
 
   activity list: subscription Activity Log (control-plane journal).
     Default --resource-type all (every resource type in the window).
@@ -436,12 +442,13 @@ sub cmd_vm {
     my $subcmd = shift @_ // '';
     if ($subcmd eq 'list')    { return vm_list(@_); }
     if ($subcmd eq 'get')     { return vm_get(@_); }
+    if ($subcmd eq 'status')  { return vm_status(@_); }
     if ($subcmd eq 'compare') { return vm_compare(@_); }
-    die "usage: azcli vm list|get|compare ...\n";
+    die "usage: azcli vm list|get|status|compare ...\n";
 }
 
 sub _vm_slim {
-    my ($vm) = @_;
+    my ($vm, %opt) = @_;
     my $rg = Azure::Compute::VM::resource_group_from_id($vm->{id} // '');
     my $props = $vm->{properties} // {};
     my $hw = $props->{hardwareProfile} // {};
@@ -459,7 +466,7 @@ sub _vm_slim {
             privateIPs  => [ grep { length } @ips ],
         }
     } @$nics;
-    return {
+    my $out = {
         name          => $vm->{name},
         location      => $vm->{location},
         resourceGroup => $rg,
@@ -468,17 +475,34 @@ sub _vm_slim {
         nicCount      => scalar @{ Azure::Compute::VM::nic_ids($vm) },
         nics          => \@nic_slim,
     };
+    if ($opt{status}) {
+        my $rt = $opt{runtime} // Azure::Compute::VM::slim_runtime($vm);
+        if ($rt) {
+            $out->{power}        = $rt->{power};
+            $out->{powerDisplay} = $rt->{powerDisplay};
+            $out->{powerBucket}  = $rt->{powerBucket};
+            $out->{online}       = $rt->{online} ? \1 : \0;
+            $out->{provisioning} = $rt->{provisioning};
+            $out->{agent}        = $rt->{agent};
+            $out->{agentVersion} = $rt->{agentVersion};
+            $out->{health}       = $rt->{health};
+            $out->{computerName} = $rt->{computerName};
+            $out->{osName}       = $rt->{osName};
+        }
+    }
+    return $out;
 }
 
 sub vm_list {
     my @args = @_;
-    my ($sub, $loc, $rg, $full);
+    my ($sub, $loc, $rg, $full, $status);
     eval {
         Azure::Opts::get_options(\@args,
             'sub=s'      => \$sub,
             'location=s' => \$loc,
             'rg=s'       => \$rg,
             'full'       => \$full,
+            'status'     => \$status,
         );
         1;
     } or do { warn "$@\n"; exit 2; };
@@ -496,8 +520,36 @@ sub vm_list {
     my $nic_idx = Azure::Network::NIC::index_by_id($nics);
     Azure::Compute::VM::enrich_list($list, $nic_idx);
 
+    my %rt_by_id;
+    if ($status && !$full) {
+        my $st = eval {
+            Azure::Compute::VM::collect_status($tok, $sub,
+                location => $loc, rg => $rg, with_inventory => 0);
+        };
+        if ($@) {
+            warn "vm list --status: runtime fetch failed: $@";
+        } else {
+            for my $row (@{ $st->{vms} // [] }) {
+                $rt_by_id{ lc($row->{id} // '') } = $row if $row->{id};
+            }
+        }
+    }
+
     if ($full) {
-        # Drop private enrich key pollution is fine; expose nics as sibling.
+        if ($status) {
+            for my $vm (@$list) {
+                my $iv = eval {
+                    Azure::Compute::VM::instance_view(
+                        $tok, $sub,
+                        Azure::Compute::VM::resource_group_from_id($vm->{id}),
+                        $vm->{name},
+                    );
+                };
+                if ($iv && !$@) {
+                    $vm->{properties}{instanceView} = $iv;
+                }
+            }
+        }
         my @out = map {
             my %copy = %$_;
             $copy{nics} = delete $copy{_nics} if exists $copy{_nics};
@@ -506,18 +558,24 @@ sub vm_list {
         out_json(\@out);
         return;
     }
-    out_json([ map { _vm_slim($_) } @$list ]);
+    out_json([
+        map {
+            my $id = lc($_->{id} // '');
+            _vm_slim($_, status => $status, runtime => $rt_by_id{$id})
+        } @$list
+    ]);
 }
 
 sub vm_get {
     my @args = @_;
-    my ($sub, $rg, $name, $full);
+    my ($sub, $rg, $name, $full, $status);
     eval {
         Azure::Opts::get_options(\@args,
             'sub=s'  => \$sub,
             'rg=s'   => \$rg,
             'name=s' => \$name,
             'full'   => \$full,
+            'status' => \$status,
         );
         1;
     } or do { warn "$@\n"; exit 2; };
@@ -531,7 +589,14 @@ sub vm_get {
     } or do { warn "$@\n"; exit 2; };
 
     my $tok = token();
-    my $vm = Azure::Compute::VM::get($tok, $sub, $rg, $name);
+    my $vm = $status
+        ? Azure::Compute::VM::get_with_instance_view($tok, $sub, $rg, $name)
+        : Azure::Compute::VM::get($tok, $sub, $rg, $name);
+    # If expand omitted instanceView, fetch dedicated endpoint
+    if ($status && !_vm_has_iv($vm)) {
+        my $iv = eval { Azure::Compute::VM::instance_view($tok, $sub, $rg, $name) };
+        $vm->{properties}{instanceView} = $iv if $iv && !$@;
+    }
     my @nic_objs;
     for my $id (@{ Azure::Compute::VM::nic_ids($vm) }) {
         my $nrg = Azure::Network::NIC::resource_group_from_id($id);
@@ -544,10 +609,69 @@ sub vm_get {
     if ($full) {
         my %copy = %$vm;
         $copy{nics} = delete $copy{_nics} if exists $copy{_nics};
+        if ($status) {
+            $copy{runtime} = Azure::Compute::VM::slim_runtime($vm);
+        }
         out_json(\%copy);
         return;
     }
-    out_json(_vm_slim($vm));
+    out_json(_vm_slim($vm, status => $status));
+}
+
+sub _vm_has_iv {
+    my ($vm) = @_;
+    return 1 if ref($vm->{properties}{instanceView}) eq 'HASH';
+    return 1 if ref($vm->{instanceView}) eq 'HASH';
+    return 0;
+}
+
+sub vm_status {
+    my @args = @_;
+    my ($sub, $loc, $rg, $power, $format);
+    $format = 'text';
+    $power  = 'all';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'       => \$sub,
+            'location=s'  => \$loc,
+            'rg=s'        => \$rg,
+            'power=s'     => \$power,
+            'format=s'    => \$format,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+
+    $format = lc($format // 'text');
+    unless ($format =~ /^(json|text|both)$/) {
+        die "invalid --format '$format' (json|text|both)\n";
+    }
+    $power = 'all' if !defined $power || !length $power;
+
+    my $tok = token();
+    my $result = eval {
+        Azure::Compute::VM::collect_status($tok, $sub,
+            location => $loc,
+            rg       => $rg,
+            power    => $power,
+        );
+    };
+    if ($@) {
+        warn "vm status failed: $@";
+        exit 1;
+    }
+
+    if ($format eq 'text' || $format eq 'both') {
+        my $text = Azure::Compute::VM::format_status_text($result);
+        if ($format eq 'text') {
+            print $text;
+            return;
+        }
+        print STDERR $text;
+    }
+    out_json($result);
 }
 
 sub vm_compare {

@@ -39,11 +39,18 @@
 .Op Fl -location Ar region
 .Op Fl -rg Ar name
 .Op Fl -full
+.Op Fl -status
 .Nm
 .Cm vm get
 .Fl -rg Ar name
 .Fl -name Ar vm
 .Op Fl -full
+.Op Fl -status
+.Nm
+.Cm vm status
+.Op Fl -location Ar region
+.Op Fl -power Ar online|offline|running|deallocated|all
+.Op Fl -format Ar text|json|both
 .Nm
 .Cm vm compare
 .Fl -left-location Ar region
@@ -90,6 +97,9 @@ and a default window of the last day.
 .Cm asr status
 shows Azure Site Recovery reprotect jobs and disk sync progress
 .Pq watch-friendly; default format text .
+.Cm vm status
+shows virtual machine power state and related runtime telemetry
+.Pq agent, health, OS; default format text .
 .Pp
 JSON is written to stdout.
 Progress and auth prompts go to stderr.

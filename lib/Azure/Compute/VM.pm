@@ -17,7 +17,10 @@ use strict;
 use warnings;
 use Azure::Http;
 use Azure::Network::NIC;
+use Azure::Text;
 use Carp qw(croak);
+use URI;
+use Time::Piece;
 
 our $API = '2024-03-01';
 
@@ -36,12 +39,45 @@ sub list_rg {
     return Azure::Http::get_all_pages($url, $token);
 }
 
+# Runtime status for all VMs in the subscription (statusOnly=true).
+# Lighter than N instanceView GETs; power/agent live here.
+sub list_status_subscription {
+    my ($token, $sub) = @_;
+    croak "subscription required" unless $sub;
+    my $u = URI->new(
+        "https://management.azure.com/subscriptions/$sub/providers/Microsoft.Compute/virtualMachines"
+    );
+    $u->query_form('api-version' => $API, 'statusOnly' => 'true');
+    return Azure::Http::get_all_pages("$u", $token);
+}
+
 sub get {
     my ($token, $sub, $rg, $name) = @_;
     croak "subscription required" unless $sub;
     croak "resource group required" unless $rg;
     croak "name required" unless $name;
     my $url = "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Compute/virtualMachines/$name?api-version=$API";
+    return Azure::Http::get_json($url, $token);
+}
+
+sub get_with_instance_view {
+    my ($token, $sub, $rg, $name) = @_;
+    croak "subscription required" unless $sub;
+    croak "resource group required" unless $rg;
+    croak "name required" unless $name;
+    my $u = URI->new(
+        "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Compute/virtualMachines/$name"
+    );
+    $u->query_form('api-version' => $API, '$expand' => 'instanceView');
+    return Azure::Http::get_json("$u", $token);
+}
+
+sub instance_view {
+    my ($token, $sub, $rg, $name) = @_;
+    croak "subscription required" unless $sub;
+    croak "resource group required" unless $rg;
+    croak "name required" unless $name;
+    my $url = "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Compute/virtualMachines/$name/instanceView?api-version=$API";
     return Azure::Http::get_json($url, $token);
 }
 
@@ -94,6 +130,361 @@ sub enrich_list {
         enrich_with_nics($vm, $nic_by_id);
     }
     return $vms;
+}
+
+# ---------------------------------------------------------------------------
+# Runtime / instanceView parse (power + related telemetry)
+# ---------------------------------------------------------------------------
+
+sub _iv_from_vm {
+    my ($vm) = @_;
+    return undef unless $vm && ref $vm eq 'HASH';
+    return $vm->{properties}{instanceView}
+        if ref($vm->{properties}) eq 'HASH'
+        && ref($vm->{properties}{instanceView}) eq 'HASH';
+    # statusOnly responses sometimes nest under properties only
+    return $vm->{instanceView} if ref($vm->{instanceView}) eq 'HASH';
+    return undef;
+}
+
+# Parse InstanceViewStatus[] → hash by prefix (PowerState, ProvisioningState, …)
+sub parse_statuses {
+    my ($statuses) = @_;
+    my %by;
+    return \%by unless ref $statuses eq 'ARRAY';
+    for my $s (@$statuses) {
+        next unless ref $s eq 'HASH';
+        my $code = $s->{code} // next;
+        my ($prefix, $rest) = split m{/}, $code, 2;
+        $prefix = lc($prefix // '');
+        $rest   = defined $rest ? lc($rest) : '';
+        $by{$prefix} = {
+            code         => $code,
+            value        => $rest,
+            displayStatus => $s->{displayStatus} // '',
+            level        => $s->{level} // '',
+            message      => $s->{message} // '',
+            time         => $s->{time} // '',
+        };
+    }
+    return \%by;
+}
+
+# online | offline | other
+sub power_bucket {
+    my ($power) = @_;
+    $power = lc($power // '');
+    $power =~ s/\s+/_/g;
+    return 'online'  if $power =~ /^(running|starting)$/;
+    return 'offline' if $power =~ /^(deallocated|stopped|stopping|deallocating)$/;
+    return 'other';
+}
+
+sub is_online {
+    return power_bucket($_[0]) eq 'online' ? 1 : 0;
+}
+
+# Slim runtime telemetry from a VirtualMachineInstanceView hash (or VM with nested IV).
+sub slim_runtime {
+    my ($iv_or_vm) = @_;
+    return undef unless $iv_or_vm && ref $iv_or_vm eq 'HASH';
+    my $iv = _iv_from_vm($iv_or_vm);
+    $iv = $iv_or_vm unless $iv;
+    # bare instanceView has statuses at top level
+    return undef unless ref($iv->{statuses}) eq 'ARRAY' || exists $iv->{vmAgent}
+        || exists $iv->{computerName} || exists $iv->{osName};
+
+    my $st = parse_statuses($iv->{statuses});
+    my $power = $st->{powerstate}{value} // '';
+    my $power_disp = $st->{powerstate}{displayStatus} // '';
+    my $prov = $st->{provisioningstate}{value} // '';
+    my $prov_disp = $st->{provisioningstate}{displayStatus} // '';
+
+    my $agent = '';
+    my $agent_ver = '';
+    if (ref $iv->{vmAgent} eq 'HASH') {
+        $agent_ver = $iv->{vmAgent}{vmAgentVersion} // '';
+        my $ast = parse_statuses($iv->{vmAgent}{statuses});
+        # agent statuses often ProvisioningState/succeeded with display Ready
+        for my $k (keys %$ast) {
+            my $d = $ast->{$k}{displayStatus} // '';
+            $agent = $d if length $d;
+            last if length $agent;
+        }
+        $agent = $ast->{provisioningstate}{displayStatus}
+            // $ast->{provisioningstate}{value}
+            // $agent;
+    }
+
+    my $health = '';
+    if (ref $iv->{vmHealth} eq 'HASH' && ref $iv->{vmHealth}{status} eq 'HASH') {
+        $health = $iv->{vmHealth}{status}{displayStatus}
+            // $iv->{vmHealth}{status}{code} // '';
+    }
+
+    my @disk_bad;
+    for my $d (@{ $iv->{disks} // [] }) {
+        next unless ref $d eq 'HASH';
+        my $dst = parse_statuses($d->{statuses});
+        for my $k (keys %$dst) {
+            my $lvl = lc($dst->{$k}{level} // '');
+            my $val = $dst->{$k}{value} // '';
+            if ($lvl eq 'error' || $lvl eq 'warning' || $val =~ /fail/i) {
+                push @disk_bad, $d->{name} // '?';
+                last;
+            }
+        }
+    }
+
+    my @ext_bad;
+    for my $e (@{ $iv->{extensions} // [] }) {
+        next unless ref $e eq 'HASH';
+        my $est = parse_statuses($e->{statuses});
+        for my $k (keys %$est) {
+            my $lvl = lc($est->{$k}{level} // '');
+            my $val = $est->{$k}{value} // '';
+            if ($lvl eq 'error' || $val =~ /fail/i) {
+                push @ext_bad, $e->{name} // $e->{type} // '?';
+                last;
+            }
+        }
+    }
+
+    my $maint = '';
+    if (ref $iv->{maintenanceRedeployStatus} eq 'HASH') {
+        my $m = $iv->{maintenanceRedeployStatus};
+        if ($m->{isCustomerInitiatedMaintenanceAllowed}) {
+            $maint = 'allowed';
+        }
+        if (defined $m->{lastOperationResultCode} && length $m->{lastOperationResultCode}
+            && $m->{lastOperationResultCode} ne 'None') {
+            $maint = $m->{lastOperationResultCode};
+        }
+    }
+
+    my $reboot_pending = '';
+    if (ref $iv->{patchStatus} eq 'HASH'
+        && ref $iv->{patchStatus}{availablePatchSummary} eq 'HASH') {
+        my $r = $iv->{patchStatus}{availablePatchSummary}{rebootPending};
+        $reboot_pending = $r ? 'yes' : 'no' if defined $r;
+    }
+
+    return {
+        power            => $power,
+        powerDisplay     => $power_disp,
+        powerBucket      => power_bucket($power),
+        online           => is_online($power) ? 1 : 0,
+        provisioning     => $prov,
+        provisioningDisplay => $prov_disp,
+        agent            => $agent // '',
+        agentVersion     => $agent_ver,
+        health           => $health,
+        computerName     => $iv->{computerName} // '',
+        osName            => $iv->{osName} // '',
+        osVersion        => $iv->{osVersion} // '',
+        hyperVGeneration => $iv->{hyperVGeneration} // '',
+        faultDomain      => $iv->{platformFaultDomain},
+        updateDomain     => $iv->{platformUpdateDomain},
+        disksUnhealthy   => scalar @disk_bad,
+        diskIssues       => \@disk_bad,
+        extensionsUnhealthy => scalar @ext_bad,
+        extensionIssues  => \@ext_bad,
+        maintenance      => $maint,
+        rebootPending    => $reboot_pending,
+        standbyPool      => defined $iv->{isVMInStandbyPool}
+            ? ($iv->{isVMInStandbyPool} ? 1 : 0)
+            : undef,
+    };
+}
+
+# Merge inventory VM + statusOnly/instanceView into one slim monitor row.
+sub slim_status_row {
+    my ($vm, $runtime) = @_;
+    $vm = {} unless $vm && ref $vm eq 'HASH';
+    $runtime //= slim_runtime($vm);
+    $runtime = {} unless $runtime && ref $runtime eq 'HASH';
+    my $rg = resource_group_from_id($vm->{id} // '');
+    my $hw = ($vm->{properties} // {})->{hardwareProfile} // {};
+    my $zones = $vm->{zones};
+    my $zone = '';
+    if (ref $zones eq 'ARRAY' && @$zones) {
+        $zone = join(',', @$zones);
+    }
+    return {
+        name          => $vm->{name} // '',
+        resourceGroup => $rg,
+        location      => $vm->{location} // '',
+        zone          => $zone,
+        vmSize        => $hw->{vmSize} // '',
+        id            => $vm->{id} // '',
+        %$runtime,
+    };
+}
+
+# Collect monitor rows: statusOnly list, optional merge with inventory for size.
+# %opt: location, rg, power (running|deallocated|online|offline|all|…)
+sub collect_status {
+    my ($token, $sub, %opt) = @_;
+    croak "subscription required" unless $sub;
+
+    my $status_list = list_status_subscription($token, $sub);
+    $status_list = [] unless ref $status_list eq 'ARRAY';
+
+    # Optional inventory for vmSize (statusOnly may omit hardwareProfile)
+    my %inv_by_id;
+    if ($opt{with_inventory} // 1) {
+        my $inv = eval { list_subscription($token, $sub) };
+        $inv = [] unless ref $inv eq 'ARRAY';
+        for my $v (@$inv) {
+            next unless $v && $v->{id};
+            $inv_by_id{ lc $v->{id} } = $v;
+        }
+    }
+
+    my @rows;
+    for my $sv (@$status_list) {
+        next unless $sv && ref $sv eq 'HASH';
+        my $id = $sv->{id} // '';
+        my $inv = length $id ? ($inv_by_id{ lc $id } // {}) : {};
+        # Prefer inventory for static fields; runtime from status VM
+        my $merged = {
+            %$inv,
+            %$sv,
+            # keep inventory name/location if status row is sparse
+            name     => $sv->{name} // $inv->{name},
+            location => $sv->{location} // $inv->{location},
+            id       => $id || ($inv->{id} // ''),
+            properties => {
+                %{ $inv->{properties} // {} },
+                %{ $sv->{properties} // {} },
+                # instanceView: prefer statusOnly
+                instanceView => _iv_from_vm($sv) // _iv_from_vm($inv),
+            },
+        };
+        my $row = slim_status_row($merged);
+        push @rows, $row if $row;
+    }
+
+    @rows = @{ filter_location(
+        [ map { +{ %$_, location => $_->{location} } } @rows ],
+        $opt{location},
+    ) } if $opt{location};
+
+    if ($opt{rg} && length $opt{rg}) {
+        my $want = lc $opt{rg};
+        @rows = grep { lc($_->{resourceGroup} // '') eq $want } @rows;
+    }
+
+    if (defined $opt{power} && length $opt{power} && lc($opt{power}) ne 'all') {
+        @rows = grep { power_matches($_ , $opt{power}) } @rows;
+    }
+
+    @rows = sort {
+        ($a->{location} // '') cmp ($b->{location} // '')
+          || ($a->{resourceGroup} // '') cmp ($b->{resourceGroup} // '')
+          || ($a->{name} // '') cmp ($b->{name} // '')
+    } @rows;
+
+    my %by_power;
+    my %by_bucket;
+    for my $r (@rows) {
+        my $p = $r->{power} || 'unknown';
+        $by_power{$p}++;
+        $by_bucket{ $r->{powerBucket} // 'other' }++;
+    }
+
+    return {
+        subscriptionId => $sub,
+        count          => scalar @rows,
+        online         => $by_bucket{online} // 0,
+        offline        => $by_bucket{offline} // 0,
+        other          => $by_bucket{other} // 0,
+        by_power       => \%by_power,
+        by_bucket      => \%by_bucket,
+        vms            => \@rows,
+    };
+}
+
+sub power_matches {
+    my ($row, $want) = @_;
+    $want = lc($want // '');
+    return 1 if $want eq '' || $want eq 'all';
+    my $power = lc($row->{power} // '');
+    my $bucket = lc($row->{powerBucket} // '');
+    return 1 if $want eq $power;
+    return 1 if $want eq $bucket;
+    # aliases
+    return 1 if $want eq 'up'   && $bucket eq 'online';
+    return 1 if $want eq 'down' && $bucket eq 'offline';
+    return 1 if $want eq 'on'   && $bucket eq 'online';
+    return 1 if $want eq 'off'  && $bucket eq 'offline';
+    return 0;
+}
+
+sub format_status_text {
+    my ($result, %opt) = @_;
+    my @out;
+    my $now = gmtime()->strftime('%Y-%m-%dT%H:%M:%SZ');
+    push @out, "VM status  $now";
+    push @out, Azure::Text::table_lines(
+        rows => [
+            [ 'sub',     $result->{subscriptionId} // '?' ],
+            [ 'count',   $result->{count} // 0 ],
+            [ 'online',  $result->{online} // 0 ],
+            [ 'offline', $result->{offline} // 0 ],
+            [ 'other',   $result->{other} // 0 ],
+        ],
+        underline => 0,
+    );
+
+    my $bp = $result->{by_power} // {};
+    if (%$bp) {
+        push @out, '';
+        push @out, 'by_power';
+        push @out, Azure::Text::table_lines(
+            header => [qw(POWER COUNT)],
+            rows => [ map { [ $_, $bp->{$_} ] } sort keys %$bp ],
+            align => [ 'l', 'r' ],
+        );
+    }
+
+    my $vms = $result->{vms} // [];
+    push @out, '';
+    if (!@$vms) {
+        push @out, '(no VMs)';
+    } else {
+        my @rows = map {
+            [
+                $_->{name} // '?',
+                $_->{powerDisplay} || $_->{power} || '?',
+                $_->{powerBucket} // '?',
+                $_->{provisioningDisplay} || $_->{provisioning} || '-',
+                $_->{agent} || '-',
+                $_->{agentVersion} || '-',
+                $_->{health} || '-',
+                $_->{vmSize} || '-',
+                $_->{osName} || '-',
+                $_->{computerName} || '-',
+                $_->{resourceGroup} // '?',
+                $_->{location} // '?',
+                $_->{zone} || '-',
+                ($_->{disksUnhealthy} // 0) || ($_->{extensionsUnhealthy} // 0)
+                    ? sprintf('d=%s e=%s', $_->{disksUnhealthy} // 0, $_->{extensionsUnhealthy} // 0)
+                    : '-',
+                $_->{rebootPending} || '-',
+            ]
+        } @$vms;
+        push @out, Azure::Text::table_lines(
+            header => [qw(
+                NAME POWER BUCKET PROVISION AGENT AGENT_VER HEALTH SIZE OS COMPUTER RG LOCATION ZONE ISSUES REBOOT
+            )],
+            rows  => \@rows,
+            align => [
+                'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l', 'l',
+            ],
+        );
+    }
+    return join("\n", @out) . "\n";
 }
 
 1;

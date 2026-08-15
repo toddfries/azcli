@@ -70,6 +70,7 @@ sub run_cli {
     my ($rc, $out) = run_cli('help');
     like($out, qr/vm list/, 'help mentions vm list');
     like($out, qr/vm compare/, 'help mentions vm compare');
+    like($out, qr/vm status/, 'help mentions vm status');
 }
 
 {
