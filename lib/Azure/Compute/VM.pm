@@ -421,6 +421,90 @@ sub power_matches {
     return 0;
 }
 
+# Power actions (require Azure::Http write enabled).
+# $action: start | stop | powerOff | deallocate | restart
+sub power_action {
+    my ($token, $sub, $rg, $name, $action) = @_;
+    croak "subscription required" unless $sub;
+    croak "resource group required" unless $rg;
+    croak "name required" unless $name;
+    $action = lc($action // '');
+    my %map = (
+        start       => 'start',
+        stop        => 'powerOff',
+        poweroff    => 'powerOff',
+        power_off   => 'powerOff',
+        deallocate  => 'deallocate',
+        restart     => 'restart',
+        reboot      => 'restart',
+    );
+    my $op = $map{$action} // croak "invalid power action '$action' (start|stop|deallocate|restart)";
+    my $url = "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Compute/virtualMachines/$name/$op?api-version=$API";
+    return Azure::Http::post_json($url, $token, undef);
+}
+
+# Poll until power matches --power (or timeout). Read-only GETs.
+# Returns ($row_href, undef) on success or (undef, $err) on timeout/fail.
+sub wait_power {
+    my ($token, $sub, %opt) = @_;
+    croak "subscription required" unless $sub;
+    my $rg   = $opt{rg} // croak "rg required";
+    my $name = $opt{name} // croak "name required";
+    my $want = $opt{power} // 'online';
+    my $timeout = $opt{timeout} // 1800;
+    my $interval = $opt{interval} // 15;
+    $timeout = 1800 if $timeout <= 0;
+    $interval = 5 if $interval < 5;
+
+    my $deadline = time + $timeout;
+    my $last;
+    while (1) {
+        my $iv = eval { instance_view($token, $sub, $rg, $name) };
+        if ($@ || !$iv) {
+            $last = { error => "$@" || 'instance_view failed' };
+        } else {
+            my $vm = {
+                name => $name,
+                id => "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Compute/virtualMachines/$name",
+                properties => { instanceView => $iv },
+            };
+            $last = slim_status_row($vm, slim_runtime($iv));
+            if (power_matches($last, $want)) {
+                return ($last, undef);
+            }
+        }
+        if (time >= $deadline) {
+            my $p = $last->{powerDisplay} || $last->{power} || $last->{error} || '?';
+            return (undef, "timeout ${timeout}s waiting for power=$want (last=$p)");
+        }
+        sleep $interval;
+    }
+}
+
+# NICs attached to VM (from inventory profile + NIC index), slim with MAC.
+sub nics_for_vm {
+    my ($vm, $nic_by_id) = @_;
+    return [] unless $vm && ref $vm eq 'HASH';
+    $nic_by_id //= {};
+    my @out;
+    for my $id (@{ nic_ids($vm) }) {
+        my $nic = $nic_by_id->{ lc $id };
+        if ($nic) {
+            my $s = Azure::Network::NIC::slim($nic);
+            push @out, $s if $s;
+        } else {
+            push @out, {
+                name => Azure::Network::NIC::basename_from_id($id),
+                id   => $id,
+                macAddress => '',
+                macCanon => '',
+                privateIPs => [],
+            };
+        }
+    }
+    return \@out;
+}
+
 sub format_status_text {
     my ($result, %opt) = @_;
     my @out;

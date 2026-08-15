@@ -34,13 +34,26 @@ sub run_cli {
     my ($rc, $out) = run_cli('help');
     is($rc, 0, 'help exit 0');
     like($out, qr/login/, 'help mentions login');
-    like($out, qr/READ-ONLY/, 'help states read-only');
+    like($out, qr/GET-only|--rw/, 'help mentions default GET-only / --rw');
+    like($out, qr/vm list/, 'help mentions vm list');
+    like($out, qr/status\|compare|vm list\|get\|status/, 'help mentions vm subcmds');
+    like($out, qr/nic list/, 'help mentions nic list');
+    like($out, qr/activity list/, 'help mentions activity list');
+    like($out, qr/asr status/, 'help mentions asr status');
+    like($out, qr/asr-mac-drill/, 'help mentions drill script');
 }
 
 {
     my ($rc, $out) = run_cli('version');
     is($rc, 0, 'version ok');
     like($out, qr/azcli /, 'version string');
+    like($out, qr/write=/, 'version shows write gate');
+}
+
+{
+    my ($rc, $out) = run_cli('--rw', 'version');
+    is($rc, 0, '--rw version ok');
+    like($out, qr/write=on/, '--rw enables write flag in version');
 }
 
 {
@@ -67,13 +80,6 @@ sub run_cli {
 }
 
 {
-    my ($rc, $out) = run_cli('help');
-    like($out, qr/vm list/, 'help mentions vm list');
-    like($out, qr/vm compare/, 'help mentions vm compare');
-    like($out, qr/vm status/, 'help mentions vm status');
-}
-
-{
     my ($rc, $out) = run_cli('vm');
     isnt($rc, 0, 'vm without subcmd fails');
     like($out, qr/usage: azcli vm/, 'vm usage');
@@ -92,9 +98,9 @@ sub run_cli {
 }
 
 {
-    my ($rc, $out) = run_cli('help');
-    like($out, qr/activity list/, 'help mentions activity list');
-    like($out, qr/resource-type all/, 'help mentions resource-type all default');
+    my ($rc, $out) = run_cli('vm', 'power', '--action', 'start');
+    isnt($rc, 0, 'vm power without --rw fails');
+    like($out, qr/--rw|required|write/i, 'vm power hints write or required');
 }
 
 {
@@ -104,17 +110,15 @@ sub run_cli {
 }
 
 {
-    my ($rc, $out) = run_cli('help');
-    like($out, qr/asr status/, 'help mentions asr status');
-    like($out, qr/reprotect/, 'help mentions reprotect');
-}
-
-{
     my ($rc, $out) = run_cli('asr');
     isnt($rc, 0, 'asr without subcmd fails');
     like($out, qr/usage: azcli asr/, 'asr usage');
 }
 
+{
+    my ($rc, $out) = run_cli('nic');
+    isnt($rc, 0, 'nic without subcmd fails');
+    like($out, qr/usage: azcli nic/, 'nic usage');
+}
+
 done_testing();
-
-

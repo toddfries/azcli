@@ -566,6 +566,76 @@ sub format_items_text {
     return join("\n", @out) . "\n";
 }
 
+# Poll until a protected item is steady (Protected + Normal + no attention)
+# or custom --state. Read-only GETs only.
+# %opt: vault, rg, name|friendly, timeout, interval, require_synced (default 1)
+sub wait_item {
+    my ($token, $sub, %opt) = @_;
+    croak "subscription required" unless $sub;
+    my $timeout  = $opt{timeout} // 7200;
+    my $interval = $opt{interval} // 30;
+    $timeout  = 7200 if $timeout <= 0;
+    $interval = 10 if $interval < 5;
+    my $want_name = $opt{friendly} // $opt{name} // '';
+    my $want_state = $opt{state};
+    my $require_synced = exists $opt{require_synced} ? $opt{require_synced} : 1;
+
+    my $deadline = time + $timeout;
+    my $last;
+    while (1) {
+        my $st = eval {
+            collect_status($token, $sub,
+                rg => $opt{rg}, vault => $opt{vault}, all_items => 1);
+        };
+        if ($@ || !$st) {
+            $last = { error => "$@" || 'collect_status failed' };
+        } else {
+            my @items = @{ $st->{all_items} // [] };
+            if (length $want_name) {
+                my $w = lc $want_name;
+                @items = grep {
+                    lc($_->{friendlyName} // '') eq $w
+                      || lc($_->{name} // '') eq $w
+                } @items;
+            }
+            if (!@items) {
+                $last = { error => 'item not found', waiting => $want_name };
+            } else {
+                $last = $items[0];
+                my $ok = 1;
+                if (defined $want_state && length $want_state) {
+                    $ok = 0 unless lc($last->{protectionState} // '') eq lc($want_state);
+                } elsif ($require_synced) {
+                    $ok = 0 if item_needs_attention($last);
+                    my $ps = $last->{protectionState} // '';
+                    $ok = 0 unless $ps =~ /^(Protected|ProtectionCompleted)$/i;
+                }
+                if ($ok && $require_synced) {
+                    if (defined $last->{monitoringPct} && $last->{monitoringPct} < 100
+                        && length($last->{monitoringJobType} // '')) {
+                        $ok = 0;
+                    }
+                    if (($last->{pendingSourceMB} // 0) > 1
+                        || ($last->{pendingStagingMB} // 0) > 1) {
+                        $ok = 0;
+                    }
+                }
+                return ($last, undef) if $ok;
+            }
+        }
+        if (time >= $deadline) {
+            my $msg = $last->{error}
+                // sprintf('state=%s health=%s scenario=%s mon=%s',
+                    $last->{protectionState} // '?',
+                    $last->{replicationHealth} // '?',
+                    $last->{currentScenario} || '-',
+                    defined $last->{monitoringPct} ? $last->{monitoringPct} . '%' : '-');
+            return (undef, "timeout ${timeout}s waiting for ASR item ($msg)");
+        }
+        sleep $interval;
+    }
+}
+
 sub format_status_text {
     my ($st, %opt) = @_;
     my @out;

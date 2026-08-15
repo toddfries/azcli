@@ -35,7 +35,14 @@ Do not invent a different license text for new modules.
 
 ## Other project rules
 
-- Read-only Azure access (GET only); no create/update/delete via this tool.
+- **Default is read-only (GET only).** Inventory, compare, status, wait, and activity log never mutate Azure.
+- **Writes require an explicit opt-in** so a casual `azcli …` cannot create/update/delete by accident:
+  - CLI global flag: `azcli --rw <command> …` (also `--read-write`)
+  - Or env: `AZCLI_RW=1` (same effect for the process)
+  - Without that, any non-GET ARM call dies with a clear error from `Azure::Http`.
+  - Prefer dedicated commands (`vm power`, lab scripts) over raw `rest`; use `azcli --rw rest` only when you know the API.
+  - Writes still need Azure RBAC (Contributor etc.); OAuth alone is not enough.
+  - Never commit secrets, real tenant/sub IDs, or client resource names from write experiments.
 - Keep real tenant/subscription IDs and client resource names out of git; use `conf/azcli.local.json` and other gitignored `*local*` files.
 - Prefer token-efficient `apidocs/` topics; open only the topic file(s) needed.
 - Expand regression tests (including negatives) when behavior changes.

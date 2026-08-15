@@ -80,4 +80,94 @@ sub index_by_id {
     return \%by;
 }
 
+sub mac_canon {
+    my ($mac) = @_;
+    return '' unless defined $mac && length $mac;
+    my $c = uc $mac;
+    $c =~ s/[:-]//g;
+    return $c;
+}
+
+sub slim {
+    my ($nic) = @_;
+    return undef unless $nic && ref $nic eq 'HASH';
+    my $p = $nic->{properties} // {};
+    my $vm_id = '';
+    if (ref $p->{virtualMachine} eq 'HASH') {
+        $vm_id = $p->{virtualMachine}{id} // '';
+    }
+    my $nsg = '';
+    if (ref $p->{networkSecurityGroup} eq 'HASH') {
+        $nsg = basename_from_id($p->{networkSecurityGroup}{id});
+    }
+    my @ips;
+    for my $ipc (@{ $p->{ipConfigurations} // [] }) {
+        next unless ref $ipc eq 'HASH';
+        my $ip = $ipc->{properties} // {};
+        my $subnet = '';
+        $subnet = basename_from_id($ip->{subnet}{id}) if ref $ip->{subnet} eq 'HASH';
+        my $pip = '';
+        $pip = basename_from_id($ip->{publicIPAddress}{id}) if ref $ip->{publicIPAddress} eq 'HASH';
+        push @ips, {
+            name     => $ipc->{name} // '',
+            primary  => $ip->{primary} ? 1 : 0,
+            privateIP => $ip->{privateIPAddress} // '',
+            alloc    => $ip->{privateIPAllocationMethod} // '',
+            subnet   => $subnet,
+            publicIP => $pip,
+        };
+    }
+    @ips = sort { ($b->{primary} <=> $a->{primary}) || ($a->{name} cmp $b->{name}) } @ips;
+    my $mac = $p->{macAddress} // '';
+    return {
+        name          => $nic->{name} // '',
+        location      => $nic->{location} // '',
+        resourceGroup => resource_group_from_id($nic->{id} // ''),
+        id            => $nic->{id} // '',
+        macAddress    => $mac,
+        macCanon      => mac_canon($mac),
+        primary       => $p->{primary} ? 1 : 0,
+        enableIPForwarding => $p->{enableIPForwarding} ? 1 : 0,
+        enableAcceleratedNetworking => $p->{enableAcceleratedNetworking} ? 1 : 0,
+        networkSecurityGroup => $nsg,
+        virtualMachine => basename_from_id($vm_id),
+        virtualMachineId => $vm_id,
+        provisioningState => $p->{provisioningState} // '',
+        ipConfigurations => \@ips,
+        privateIPs => [ map { $_->{privateIP} } grep { length $_->{privateIP} } @ips ],
+    };
+}
+
+sub format_text {
+    my ($nics, %opt) = @_;
+    require Azure::Text;
+    $nics = [] unless ref $nics eq 'ARRAY';
+    my @out;
+    push @out, $opt{title} if $opt{title};
+    if (!@$nics) {
+        push @out, '(none)';
+        return join("\n", @out) . "\n";
+    }
+    my @rows = map {
+        my $s = exists $_->{macCanon} ? $_ : slim($_);
+        [
+            $s->{name} // '?',
+            $s->{macAddress} || '-',
+            $s->{macCanon} || '-',
+            ($s->{primary} ? 'yes' : 'no'),
+            join(',', @{ $s->{privateIPs} // [] }) || '-',
+            $s->{virtualMachine} || '-',
+            $s->{networkSecurityGroup} || '-',
+            $s->{resourceGroup} // '?',
+            $s->{location} // '?',
+            $s->{provisioningState} || '-',
+        ]
+    } @$nics;
+    push @out, Azure::Text::table_lines(
+        header => [qw(NAME MAC MAC_CANON PRIMARY PRIVATE_IPS VM NSG RG LOCATION PROV)],
+        rows   => \@rows,
+    );
+    return join("\n", @out) . "\n";
+}
+
 1;

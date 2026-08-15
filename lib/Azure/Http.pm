@@ -22,15 +22,47 @@ use Carp qw(croak);
 
 our $VERSION = '0.1';
 
+# Write gate: non-GET requires enable_write() / azcli --rw / AZCLI_RW=1.
+our $ALLOW_WRITE = 0;
+
 my $UA;
 
 sub ua {
     $UA ||= LWP::UserAgent->new(
         agent   => "azcli-perl/$VERSION",
-        timeout => 60,
+        timeout => 120,
         keep_alive => 1,
     );
     return $UA;
+}
+
+sub write_allowed {
+    return $ALLOW_WRITE ? 1 : 0;
+}
+
+sub enable_write {
+    my ($on) = @_;
+    $on = 1 unless defined $on;
+    $ALLOW_WRITE = $on ? 1 : 0;
+    return $ALLOW_WRITE;
+}
+
+# Honor env once at first use if not already enabled by CLI.
+sub apply_env_write_flag {
+    my $v = $ENV{AZCLI_RW} // '';
+    if ($v =~ /^(1|true|yes|on)$/i) {
+        $ALLOW_WRITE = 1;
+    }
+    return $ALLOW_WRITE;
+}
+
+sub _assert_method_allowed {
+    my ($method) = @_;
+    return if $method eq 'GET' || $method eq 'HEAD';
+    apply_env_write_flag() unless $ALLOW_WRITE;
+    return if $ALLOW_WRITE;
+    croak "Azure write blocked: HTTP $method requires --rw (or AZCLI_RW=1). "
+        . "Default mode is GET-only; see AGENTS.md.";
 }
 
 sub request {
@@ -40,6 +72,9 @@ sub request {
     my $token   = $arg{token};
     my $body    = $arg{body};    # hashref → JSON, or raw string
     my $headers = $arg{headers} // {};
+    my $raw_response = $arg{raw_response} ? 1 : 0;
+
+    _assert_method_allowed($method);
 
     my $req = HTTP::Request->new($method, $url);
     $req->header(Authorization => "Bearer $token") if defined $token && length $token;
@@ -70,16 +105,52 @@ sub request {
             $c = substr($c, 0, 800) if length($c) > 800;
             croak "HTTP $method $url failed: $err\n$c";
         }
-        my $content = $res->decoded_content // '';
-        return undef if $content eq '';
-        return decode_json($content);
+        if ($raw_response) {
+            return {
+                status => $res->code,
+                headers => {
+                    'Azure-AsyncOperation' => $res->header('Azure-AsyncOperation'),
+                    'Location'             => $res->header('Location'),
+                    'Retry-After'          => $res->header('Retry-After'),
+                },
+                body => _decode_body($res),
+            };
+        }
+        return _decode_body($res);
     }
     croak "HTTP $method $url: too many retries";
+}
+
+sub _decode_body {
+    my ($res) = @_;
+    my $content = $res->decoded_content // '';
+    return undef if $content eq '';
+    return decode_json($content);
 }
 
 sub get_json {
     my ($url, $token) = @_;
     return request(method => 'GET', url => $url, token => $token);
+}
+
+sub put_json {
+    my ($url, $token, $body) = @_;
+    return request(method => 'PUT', url => $url, token => $token, body => $body, raw_response => 1);
+}
+
+sub post_json {
+    my ($url, $token, $body) = @_;
+    return request(method => 'POST', url => $url, token => $token, body => $body, raw_response => 1);
+}
+
+sub patch_json {
+    my ($url, $token, $body) = @_;
+    return request(method => 'PATCH', url => $url, token => $token, body => $body, raw_response => 1);
+}
+
+sub delete_json {
+    my ($url, $token) = @_;
+    return request(method => 'DELETE', url => $url, token => $token, raw_response => 1);
 }
 
 sub get_all_pages {

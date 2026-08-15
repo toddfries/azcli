@@ -23,6 +23,7 @@ use JSON qw(encode_json decode_json);
 use Azure::Config;
 use Azure::Auth;
 use Azure::Opts;
+use Azure::Http;
 use Azure::Subs;
 use Azure::Network::NSG;
 use Azure::Network::NIC;
@@ -33,6 +34,28 @@ use Azure::Monitor::Activity;
 use Azure::Recovery::Vault;
 use Azure::Recovery::Replication;
 
+# Global flags before the subcommand: azcli --rw vm power ...
+my $RW = 0;
+while (@ARGV && $ARGV[0] =~ /^-/) {
+    my $g = shift @ARGV;
+    if ($g eq '--rw' || $g eq '--read-write') {
+        $RW = 1;
+        next;
+    }
+    if ($g eq '--help' || $g eq '-h') {
+        unshift @ARGV, 'help';
+        last;
+    }
+    if ($g eq '--') {
+        last;
+    }
+    # unknown global — put back for command parsers
+    unshift @ARGV, $g;
+    last;
+}
+Azure::Http::apply_env_write_flag();
+Azure::Http::enable_write(1) if $RW;
+
 my $cmd = shift @ARGV // 'help';
 my %dispatch = (
     help     => \&cmd_help,
@@ -41,10 +64,15 @@ my %dispatch = (
     token    => \&cmd_token,
     subs     => \&cmd_subs,
     nsg      => \&cmd_nsg,
+    nic      => \&cmd_nic,
     vm       => \&cmd_vm,
     activity => \&cmd_activity,
     asr      => \&cmd_asr,
-    version  => sub { print "azcli 0.1\n" },
+    rest     => \&cmd_rest,
+    version  => sub {
+        print "azcli 0.2\n";
+        print "write=" . (Azure::Http::write_allowed() ? "on" : "off") . "\n";
+    },
 );
 
 if (!$dispatch{$cmd}) {
@@ -70,79 +98,46 @@ sub default_sub {
 }
 
 sub cmd_help {
-    print <<'EOF';
-azcli — Azure ARM read tooling (Perl)
+    my $wmode = Azure::Http::write_allowed() ? 'ON' : 'off';
+    print <<"EOF";
+azcli — Azure ARM tooling (Perl)  [writes: $wmode]
+
+  Global:  azcli [--rw|--read-write] <command> ...
+           --rw (or AZCLI_RW=1) enables PUT/POST/PATCH/DELETE.
+           Default is GET-only so inventory cannot mutate by accident.
 
   azcli login [--mode auto|pkce|device|az|sp] [--no-browser]
   azcli logout
   azcli token                 # print access token (refresh if needed)
   azcli subs                  # list subscriptions (JSON)
-  azcli nsg list  [--sub ID] [--location REGION] [--rg NAME] [--full]
-  azcli nsg get   [--sub ID] --rg NAME --name NSG
-  azcli nsg compare [--sub ID] --left-location A --right-location B
-                    [--left-prefix P] [--right-prefix P]
-                    [--map leftName=rightName]... [--map-file path.json]
-                    [--rule-mode name|name-loose|order|semantic|all]
-                    [--format json|text|both] [--show-equal]
-                    [--include-default] [--keep-desc] [--summary]
 
-  azcli vm list   [--sub ID] [--location REGION] [--rg NAME] [--full] [--status]
-  azcli vm get    [--sub ID] --rg NAME --name VM [--full] [--status]
-  azcli vm status [--sub ID] [--location REGION] [--rg NAME]
-                    [--power online|offline|running|deallocated|all]
-                    [--format text|json|both]
-  azcli vm compare [--sub ID] --left-location A --right-location B
-                    [--left-prefix P] [--right-prefix P]
-                    [--map leftName=rightName]... [--map-file path.json]
-                    [--format json|text|both] [--show-equal] [--summary]
-                    [--ignore-mac] [--ignore-private-ip] [--keep-tags]
+  azcli nsg list|get|compare  ...   (NSG inventory + DR compare)
+  azcli nic list  [--sub ID] [--location REGION] [--rg NAME] [--format text|json]
+  azcli nic get   [--sub ID] --rg NAME --name NIC [--full] [--format text|json]
+  azcli vm list|get|status|compare ...
+  azcli vm nics   [--sub ID] --rg NAME --name VM [--format text|json]
+  azcli vm wait   [--sub ID] --rg NAME --name VM
+                    [--power online|running|offline|deallocated]
+                    [--timeout SECS] [--interval SECS]
+  azcli --rw vm power [--sub ID] --rg NAME --name VM
+                    --action start|stop|deallocate|restart
 
-  azcli activity list [--sub ID]
-                    [--since ISO8601] [--until ISO8601] [--offset 1d]
-                    [--resource-type all|TYPE] [--provider Microsoft.Compute]
-                    [--rg NAME] [--resource-id ARM_ID] [--caller UPN]
-                    [--status Succeeded|Failed|all] [--operation SUBSTR]
-                    [--format json|text|both] [--full] [--summary]
+  azcli activity list ...
+  azcli asr status|vaults|items|jobs ...
+  azcli asr wait  [--sub ID] [--rg NAME] [--vault NAME]
+                    --name FRIENDLY_OR_ID [--state Protected]
+                    [--timeout SECS] [--interval SECS] [--no-synced]
 
-  azcli asr status  [--sub ID] [--rg NAME] [--vault NAME]
-                    [--format text|json|both] [--all-items] [--all-jobs]
-                    [--show-active-jobs] [--show-all-reprotect]
-  azcli asr vaults  [--sub ID] [--rg NAME]
-  azcli asr items   [--sub ID] [--rg NAME] [--vault NAME] [--attention]
-  azcli asr jobs    [--sub ID] [--rg NAME] [--vault NAME]
-                    [--active] [--reprotect] [--format text|json]
+  azcli rest --method GET|PUT|POST|PATCH|DELETE --url URL
+             [--body JSON|-]     # non-GET requires --rw
 
-  nsg rule-mode:
-    name        match by rule name; full body incl. priority (default)
-    name-loose  match by name; ignore priority numbers
-    order       sort by priority; LCS on action (ignore name+priority nums)
-    semantic    multiset of actions (ignore order, name, priority)
-    all         run every mode; matrix of EQ/NE per pair
+  Drill / MAC+ASR lab (multi-step, uses az + azcli):
+    scripts/asr-mac-drill.sh --help
 
-  vm compare: pairs VMs by name / prefixes / map (same as nsg), expands
-    NICs (macAddress, private IP, subnet, NSG, accel net), size, disks.
-
-  vm status: realtime power + agent/health telemetry (instanceView / statusOnly).
-    Default --format text. Watch: while :; do clear; ./bin/azcli vm status; sleep 30; done
-
-  activity list: subscription Activity Log (control-plane journal).
-    Default --resource-type all (every resource type in the window).
-    Default window: last 1d (override with --offset / --since / --until).
-    Max window 90d. Use --format text for a readable drill timeline.
-
-  asr status: Site Recovery reprotect jobs + disk sync (watch-friendly).
-    Discovers Recovery Services vaults in the sub (or --rg/--vault).
-    Default --format text. Example watch loop:
-      while :; do clear; ./bin/azcli asr status; sleep 60; done
-
-  Tip: always quote shell vars: --sub "$SUB"
-       or omit --sub to use conf/azcli.json / AZCLI_SUB
-
+  Tip: always quote shell vars: --sub "\$SUB"
 Config: conf/azcli.json or env AZCLI_TENANT AZCLI_SUB AZCLI_CLIENT_ID
 Tokens: ~/.config/azcli/tokens.json
 Docs:   apidocs/index.md  man: man/azcli.1
-
-READ-ONLY: never creates/updates/deletes Azure resources.
 EOF
 }
 
@@ -444,7 +439,10 @@ sub cmd_vm {
     if ($subcmd eq 'get')     { return vm_get(@_); }
     if ($subcmd eq 'status')  { return vm_status(@_); }
     if ($subcmd eq 'compare') { return vm_compare(@_); }
-    die "usage: azcli vm list|get|status|compare ...\n";
+    if ($subcmd eq 'nics')    { return vm_nics(@_); }
+    if ($subcmd eq 'wait')    { return vm_wait(@_); }
+    if ($subcmd eq 'power')   { return vm_power(@_); }
+    die "usage: azcli vm list|get|status|compare|nics|wait|power ...\n";
 }
 
 sub _vm_slim {
@@ -953,7 +951,8 @@ sub cmd_asr {
     if ($subcmd eq 'vaults') { return asr_vaults(@_); }
     if ($subcmd eq 'items')  { return asr_items(@_); }
     if ($subcmd eq 'jobs')   { return asr_jobs(@_); }
-    die "usage: azcli asr status|vaults|items|jobs ...\n";
+    if ($subcmd eq 'wait')   { return asr_wait(@_); }
+    die "usage: azcli asr status|vaults|items|jobs|wait ...\n";
 }
 
 sub asr_vaults {
@@ -1152,6 +1151,320 @@ sub asr_jobs {
         return;
     }
     out_json($jobs);
+}
+
+sub asr_wait {
+    my @args = @_;
+    my ($sub, $rg, $vault, $name, $state, $timeout, $interval, $no_synced);
+    $timeout  = 7200;
+    $interval = 30;
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'       => \$sub,
+            'rg=s'        => \$rg,
+            'vault=s'     => \$vault,
+            'name=s'      => \$name,
+            'friendly=s'  => \$name,
+            'state=s'     => \$state,
+            'timeout=i'   => \$timeout,
+            'interval=i'  => \$interval,
+            'no-synced'   => \$no_synced,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            { sub => $sub, name => $name },
+            qw(sub name),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    my $tok = token();
+    print STDERR "waiting for ASR item name=$name"
+        . (defined $state ? " state=$state" : " (Protected+synced)")
+        . " timeout=${timeout}s\n";
+    my ($item, $err) = Azure::Recovery::Replication::wait_item($tok, $sub,
+        rg => $rg,
+        vault => $vault,
+        friendly => $name,
+        state => $state,
+        timeout => $timeout,
+        interval => $interval,
+        require_synced => $no_synced ? 0 : 1,
+    );
+    if ($err) {
+        warn "asr wait failed: $err\n";
+        exit 1;
+    }
+    out_json($item);
+}
+
+# ---------------------------------------------------------------------------
+# NIC
+# ---------------------------------------------------------------------------
+
+sub cmd_nic {
+    my $subcmd = shift @_ // '';
+    if ($subcmd eq 'list') { return nic_list(@_); }
+    if ($subcmd eq 'get')  { return nic_get(@_); }
+    die "usage: azcli nic list|get ...\n";
+}
+
+sub nic_list {
+    my @args = @_;
+    my ($sub, $loc, $rg, $format);
+    $format = 'json';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'      => \$sub,
+            'location=s' => \$loc,
+            'rg=s'       => \$rg,
+            'format=s'   => \$format,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
+        or do { warn "$@\n"; exit 2; };
+    $format = lc($format // 'json');
+
+    my $tok = token();
+    my $list = $rg
+        ? Azure::Network::NIC::list_rg($tok, $sub, $rg)
+        : Azure::Network::NIC::list_subscription($tok, $sub);
+    $list = Azure::Network::NIC::filter_location($list, $loc) if $loc;
+    my @slim = map { Azure::Network::NIC::slim($_) } @$list;
+    if ($format eq 'text') {
+        print Azure::Network::NIC::format_text(\@slim,
+            title => sprintf('NICs  sub=%s  count=%d', $sub, scalar @slim));
+        return;
+    }
+    out_json(\@slim);
+}
+
+sub nic_get {
+    my @args = @_;
+    my ($sub, $rg, $name, $full, $format);
+    $format = 'json';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'    => \$sub,
+            'rg=s'     => \$rg,
+            'name=s'   => \$name,
+            'full'     => \$full,
+            'format=s' => \$format,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            { sub => $sub, rg => $rg, name => $name },
+            qw(sub rg name),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $format = lc($format // 'json');
+
+    my $nic = Azure::Network::NIC::get(token(), $sub, $rg, $name);
+    if ($full) {
+        out_json($nic);
+        return;
+    }
+    my $slim = Azure::Network::NIC::slim($nic);
+    if ($format eq 'text') {
+        print Azure::Network::NIC::format_text([ $slim ], title => "NIC $name");
+        return;
+    }
+    out_json($slim);
+}
+
+# ---------------------------------------------------------------------------
+# VM nics / wait / power
+# ---------------------------------------------------------------------------
+
+sub vm_nics {
+    my @args = @_;
+    my ($sub, $rg, $name, $format);
+    $format = 'json';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'    => \$sub,
+            'rg=s'     => \$rg,
+            'name=s'   => \$name,
+            'format=s' => \$format,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            { sub => $sub, rg => $rg, name => $name },
+            qw(sub rg name),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $format = lc($format // 'json');
+
+    my $tok = token();
+    my $vm = Azure::Compute::VM::get($tok, $sub, $rg, $name);
+    my $nics = Azure::Network::NIC::list_subscription($tok, $sub);
+    my $idx = Azure::Network::NIC::index_by_id($nics);
+    my $attached = Azure::Compute::VM::nics_for_vm($vm, $idx);
+    if ($format eq 'text') {
+        print Azure::Network::NIC::format_text($attached,
+            title => "VM $name NICs (MAC focus)");
+        return;
+    }
+    out_json({
+        vm   => $name,
+        rg   => $rg,
+        nics => $attached,
+        primaryMac => do {
+            my ($p) = grep { $_->{primary} } @$attached;
+            $p ? ($p->{macAddress} // '') : ($attached->[0]{macAddress} // '');
+        },
+        primaryMacCanon => do {
+            my ($p) = grep { $_->{primary} } @$attached;
+            my $m = $p ? $p : $attached->[0];
+            $m ? ($m->{macCanon} // '') : '';
+        },
+    });
+}
+
+sub vm_wait {
+    my @args = @_;
+    my ($sub, $rg, $name, $power, $timeout, $interval);
+    $power    = 'online';
+    $timeout  = 1800;
+    $interval = 15;
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'       => \$sub,
+            'rg=s'        => \$rg,
+            'name=s'      => \$name,
+            'power=s'     => \$power,
+            'timeout=i'   => \$timeout,
+            'interval=i'  => \$interval,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            { sub => $sub, rg => $rg, name => $name },
+            qw(sub rg name),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    print STDERR "waiting for vm=$name power=$power timeout=${timeout}s\n";
+    my ($row, $err) = Azure::Compute::VM::wait_power(token(), $sub,
+        rg => $rg, name => $name, power => $power,
+        timeout => $timeout, interval => $interval,
+    );
+    if ($err) {
+        warn "vm wait failed: $err\n";
+        exit 1;
+    }
+    out_json($row);
+}
+
+sub vm_power {
+    my @args = @_;
+    my ($sub, $rg, $name, $action);
+    eval {
+        Azure::Opts::get_options(\@args,
+            'sub=s'     => \$sub,
+            'rg=s'      => \$rg,
+            'name=s'    => \$name,
+            'action=s'  => \$action,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    $sub = Azure::Opts::or_default($sub, default_sub());
+    eval {
+        Azure::Opts::require_params(
+            { sub => $sub, rg => $rg, name => $name, action => $action },
+            qw(sub rg name action),
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+
+    unless (Azure::Http::write_allowed()) {
+        die "vm power requires writes: use  azcli --rw vm power ...\n";
+    }
+    my $res = eval {
+        Azure::Compute::VM::power_action(token(), $sub, $rg, $name, $action);
+    };
+    if ($@) {
+        warn "vm power failed: $@";
+        exit 1;
+    }
+    out_json({
+        ok     => \1,
+        action => $action,
+        vm     => $name,
+        rg     => $rg,
+        async  => $res,
+    });
+}
+
+# ---------------------------------------------------------------------------
+# Generic ARM REST (GET free; mutate needs --rw)
+# ---------------------------------------------------------------------------
+
+sub cmd_rest {
+    my @args = @_;
+    my ($method, $url, $body);
+    $method = 'GET';
+    eval {
+        Azure::Opts::get_options(\@args,
+            'method=s' => \$method,
+            'url=s'    => \$url,
+            'body=s'   => \$body,
+        );
+        1;
+    } or do { warn "$@\n"; exit 2; };
+    die "rest requires --url\n" unless defined $url && length $url;
+    $method = uc($method // 'GET');
+
+    my $payload;
+    if (defined $body) {
+        if ($body eq '-') {
+            local $/;
+            $body = <STDIN>;
+        }
+        if (length $body) {
+            $payload = eval { decode_json($body) };
+            if ($@) {
+                # allow raw string body
+                $payload = $body;
+            }
+        }
+    }
+
+    my $tok = token();
+    my $res = eval {
+        Azure::Http::request(
+            method       => $method,
+            url          => $url,
+            token        => $tok,
+            body         => $payload,
+            raw_response => ($method eq 'GET' ? 0 : 1),
+        );
+    };
+    if ($@) {
+        warn "rest failed: $@";
+        exit 1;
+    }
+    if ($method eq 'GET') {
+        out_json($res);
+    } else {
+        out_json($res // { ok => \1 });
+    }
 }
 
 1;
