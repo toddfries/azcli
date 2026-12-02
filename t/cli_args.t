@@ -138,14 +138,13 @@ sub run_cli {
     my ($rc, $out) = run_cli('vm', 'restorepoint', '--rg', 'rg1', '--name', 'vm1');
     isnt($rc, 0, 'vm restorepoint without --rw fails');
     like($out, qr/--rw|required|write/i, 'vm restorepoint hints write or required');
-    unlike($out, qr/vm snapshot is now/, 'new name does not print the alias hint');
 }
 
 {
     my ($rc, $out) = run_cli('vm', 'snapshot', '--rg', 'rg1', '--name', 'vm1');
-    isnt($rc, 0, 'vm snapshot alias without --rw fails');
-    like($out, qr/vm snapshot is now vm restorepoint/, 'old name points at restorepoint');
-    like($out, qr/--rw|required|write/i, 'alias still hits the write gate');
+    isnt($rc, 0, 'vm snapshot is not a command');
+    like($out, qr/restorepoint/, 'usage names vm restorepoint');
+    unlike($out, qr/is now/, 'no compatibility hint');
 }
 
 {
@@ -292,7 +291,6 @@ sub run_cli {
         '--rg', 'rg1', '--name', 'vm1');
     is($rc, 0, 'dry-run vm restorepoint does not need --rw');
     like($out, qr/"section":"restore-point"/, 'restore point section id');
-    unlike($out, qr/vm snapshot is now/, 'dry-run of the new name is quiet');
     unlike($out, qr/requires writes|write blocked/, 'restorepoint dry-run skipped the write');
 }
 
@@ -300,9 +298,8 @@ sub run_cli {
     my ($rc, $out) = run_cli('--dry-run', 'vm', 'snapshot',
         '--sub', '00000000-0000-0000-0000-000000000000',
         '--rg', 'rg1', '--name', 'vm1');
-    is($rc, 0, 'vm snapshot alias still dry-runs');
-    like($out, qr/vm snapshot is now vm restorepoint/, 'alias names the new command');
-    like($out, qr/"section":"restore-point"/, 'alias uses the same cost section');
+    isnt($rc, 0, 'dry-run does not accept vm snapshot');
+    unlike($out, qr/"section":"restore-point"/, 'old name does not quote a restore point');
 }
 
 {

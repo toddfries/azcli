@@ -525,10 +525,6 @@ sub cmd_vm {
     if ($subcmd eq 'wait')    { return vm_wait(@_); }
     if ($subcmd eq 'power')    { return vm_power(@_); }
     if ($subcmd eq 'restorepoint') { return vm_snapshot(@_); }
-    if ($subcmd eq 'snapshot') {
-        warn "vm snapshot is now vm restorepoint\n";
-        return vm_snapshot(@_);
-    }
     if ($subcmd eq 'create')   { return Azure::Cli::Plane::vm_create(@_); }
     if ($subcmd eq 'disks')    { return Azure::Cli::Plane::vm_disks(@_); }
     die "usage: azcli vm list|get|status|compare|nics|disks|wait|power|restorepoint|create ...\n";
