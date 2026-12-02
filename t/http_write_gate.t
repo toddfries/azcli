@@ -68,6 +68,29 @@ use Azure::Network::NIC;
     unlike($@, qr/write blocked/, 'GET not write-blocked');
 }
 
+# Cost Management query is a read. It does not open the write gate for anything else.
+{
+    Azure::Http::enable_write(0);
+    delete $ENV{AZCLI_RW};
+    my $good = 'https://management.azure.com/subscriptions/11111111-1111-1111-1111-111111111111/providers/Microsoft.CostManagement/query?api-version=2023-11-01';
+    ok(Azure::Http::cost_query_allowed('POST', $good), 'cost query URL allowed');
+    ok(!Azure::Http::cost_query_allowed('POST', 'https://example.invalid/x'), 'other POST URL rejected');
+    ok(!Azure::Http::cost_query_allowed('DELETE', $good), 'cost URL is not a delete pass');
+    ok(!Azure::Http::cost_query_allowed('POST', 'https://management.azure.com/subscriptions/not-a-guid/providers/Microsoft.CostManagement/query'), 'non-guid sub rejected');
+    eval {
+        Azure::Http::request(
+            method => 'POST', url => 'https://example.invalid/x',
+            token => 't', body => {}, read_query => 1,
+        );
+    };
+    like($@, qr/write blocked/, 'read_query does not allow an arbitrary POST');
+    eval {
+        Azure::Http::request(method => 'POST', url => $good, token => 't', body => {});
+    };
+    like($@, qr/write blocked/, 'cost URL without read_query still needs --rw');
+    Azure::Http::enable_write(0);
+}
+
 # nic slim mac
 {
     my $nic = {

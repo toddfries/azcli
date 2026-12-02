@@ -52,6 +52,10 @@ sub run_cli {
     like($out, qr/nsg rule/, 'help mentions nsg rules');
     like($out, qr/subnet list/, 'help mentions subnet');
     like($out, qr/storage blob/, 'help mentions blob storage');
+    like($out, qr/--dry-run/, 'help mentions dry-run');
+    like($out, qr/--cost-period/, 'help mentions cost period');
+    like($out, qr/cost sections/, 'help mentions cost sections');
+    like($out, qr/cost compare/, 'help mentions cost compare');
 }
 
 {
@@ -184,6 +188,76 @@ sub run_cli {
     my ($rc, $out) = run_cli('snapshot', 'create', '--rg', 'rg1', '--name', 's1', '--location', 'eastus', '--disk', 'd1');
     isnt($rc, 0, 'snapshot create without --rw fails');
     like($out, qr/--rw|required|write/i, 'snapshot create hints write or required');
+}
+
+{
+    my ($rc, $out) = run_cli('cost');
+    isnt($rc, 0, 'cost without subcmd fails');
+    like($out, qr/usage: azcli cost sections/, 'cost usage');
+}
+
+{
+    my ($rc, $out) = run_cli('--cost-period', 'week', 'version');
+    isnt($rc, 0, 'bad cost period fails');
+    like($out, qr/hour or month/, 'bad period message');
+}
+
+{
+    my ($rc, $out) = run_cli('cost', 'sections', '--format', 'text');
+    is($rc, 0, 'cost sections needs no network');
+    like($out, qr/group\s+yes\s+free/, 'sections text shows a free line');
+    like($out, qr/public-ip\s+no\s+missing/, 'sections text shows an unpriced line');
+    like($out, qr/missing: .*disk/, 'sections text lists disk as missing');
+}
+
+{
+    my ($rc, $out) = run_cli('--dry-run', '--cost-period', 'hour', 'group', 'create',
+        '--sub', '00000000-0000-0000-0000-000000000000', '--name', 'rg', '--location', 'eastus');
+    is($rc, 0, 'dry-run group create does not need --rw');
+    like($out, qr/"complete":true/, 'free change is complete');
+    like($out, qr/"added":"0\.000000"/, 'free change adds zero');
+    like($out, qr/"period":"hour"/, 'hour period selected');
+    like($out, qr/"hours":1/, 'hour is one hour');
+    unlike($out, qr/requires writes|write blocked/, 'dry-run did not hit the write gate');
+}
+
+{
+    my ($rc, $out) = run_cli('--dry-run', 'disk', 'create',
+        '--sub', '00000000-0000-0000-0000-000000000000',
+        '--rg', 'rg1', '--name', 'd1', '--location', 'eastus', '--size-gb', '32');
+    is($rc, 0, 'dry-run disk create does not need --rw');
+    like($out, qr/"complete":false/, 'unpriced disk is incomplete');
+    like($out, qr/"section":"disk"/, 'disk gap section');
+    like($out, qr/"added":"0\.000000"/, 'gap is not counted as a price');
+    like($out, qr/No rate table yet/, 'gap explains the missing rate');
+    like($out, qr/"size_gb":"32"/, 'dry-run keeps the size that a later rate will use');
+}
+
+{
+    my ($rc, $out) = run_cli('--dry-run', 'vm', 'power',
+        '--sub', '00000000-0000-0000-0000-000000000000',
+        '--rg', 'rg1', '--name', 'vm1', '--action', 'shutdown');
+    is($rc, 0, 'dry-run shutdown does not need --rw');
+    like($out, qr/"section":"vm-power"/, 'power section');
+    like($out, qr/"effect":"decrease"/, 'shutdown decreases compute');
+    unlike($out, qr/requires writes|write blocked/, 'power dry-run skipped the write');
+}
+
+{
+    my ($rc, $out) = run_cli('--dry-run', 'vm', 'create',
+        '--sub', '00000000-0000-0000-0000-000000000000',
+        '--rg', 'rg1', '--name', 'vm1', '--location', 'eastus', '--nic', 'nic1',
+        '--password', 'correct-horse');
+    is($rc, 0, 'dry-run vm create does not need --rw');
+    like($out, qr/"section":"vm"/, 'vm gap');
+    unlike($out, qr/correct-horse/, 'password stays out of the cost report');
+}
+
+{
+    my ($rc, $out) = run_cli('--cost-period', 'hour', 'version');
+    is($rc, 0, 'hour period version ok');
+    like($out, qr/cost-period=hour/, 'version shows the period');
+    like($out, qr/dry-run=off/, 'version shows dry-run off');
 }
 
 done_testing();

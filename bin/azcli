@@ -37,13 +37,26 @@ use Azure::Monitor::Activity;
 use Azure::Recovery::Vault;
 use Azure::Recovery::Replication;
 use Azure::Cli::Plane;
+use Azure::Cost;
 
 # Global flags before the subcommand: azcli --rw vm power ...
 my $RW = 0;
+my $period_set = 0;
 while (@ARGV && $ARGV[0] =~ /^-/) {
     my $g = shift @ARGV;
     if ($g eq '--rw' || $g eq '--read-write') {
         $RW = 1;
+        next;
+    }
+    if ($g eq '--dry-run') {
+        Azure::Cost::set_dry_run(1);
+        next;
+    }
+    if ($g eq '--cost-period' || $g =~ /\A--cost-period=/) {
+        my $p = $g eq '--cost-period' ? shift @ARGV : substr($g, length('--cost-period='));
+        die "missing --cost-period value (hour|month)\n" unless defined $p && length $p;
+        Azure::Cost::set_period($p);
+        $period_set = 1;
         next;
     }
     if ($g eq '--help' || $g eq '-h') {
@@ -56,6 +69,9 @@ while (@ARGV && $ARGV[0] =~ /^-/) {
     # unknown global — put back for command parsers
     unshift @ARGV, $g;
     last;
+}
+if (!$period_set && defined $ENV{AZCLI_COST_PERIOD} && length $ENV{AZCLI_COST_PERIOD}) {
+    Azure::Cost::set_period($ENV{AZCLI_COST_PERIOD});
 }
 Azure::Http::apply_env_write_flag();
 Azure::Http::enable_write(1) if $RW;
@@ -82,12 +98,15 @@ my %dispatch = (
     publicip => \&Azure::Cli::Plane::cmd_public_ip,
     network  => \&Azure::Cli::Plane::cmd_network,
     storage  => \&Azure::Cli::Plane::cmd_storage,
+    cost     => \&Azure::Cli::Plane::cmd_cost,
     activity => \&cmd_activity,
     asr      => \&cmd_asr,
     rest     => \&cmd_rest,
     version  => sub {
-        print "azcli 0.3\n";
+        print "azcli 0.4\n";
         print "write=" . (Azure::Http::write_allowed() ? "on" : "off") . "\n";
+        print "dry-run=" . (Azure::Cost::dry_run() ? "on" : "off") . "\n";
+        print "cost-period=" . Azure::Cost::period() . "\n";
     },
 );
 
@@ -132,9 +151,12 @@ sub cmd_help {
     print <<"EOF";
 azcli — Azure ARM tooling (Perl)  [writes: $wmode]
 
-  Global:  azcli [--rw|--read-write] <command> ...
+  Global:  azcli [--rw|--read-write] [--dry-run] [--cost-period hour|month] <command> ...
            --rw (or AZCLI_RW=1) enables PUT/POST/PATCH/DELETE.
            Default is GET-only so inventory cannot mutate by accident.
+           --dry-run prints the cost of a write and does not call Azure.
+           --cost-period hour|month (default month, 730 hours; or AZCLI_COST_PERIOD).
+           A missing rate is a gap. It is not counted as zero.
 
   azcli login [--mode auto|pkce|device|az|sp] [--no-browser]
   azcli logout
@@ -171,6 +193,10 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli storage account list|get|create|delete|keys
   azcli storage container list|create|delete --account NAME
   azcli storage blob list|get|put|delete|copy --account NAME --container C
+
+  azcli cost sections [--period hour|month] [--format json|text]
+  azcli cost total [--sub ID] [--rg NAME] [--period hour|month]
+  azcli cost compare [--sub ID]   # our run-rate next to Azure month-to-date actual
 
   Per command: --api-version VER overrides that command's pinned API only.
   Writes (create, delete, rule add/remove, disk upload, blob put) need --rw.
@@ -1311,6 +1337,17 @@ sub vm_power {
     )};
     local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
 
+    my $act = lc($action);
+    unless ($act =~ /^(start|stop|deallocate|restart|shutdown)$/) {
+        die "invalid power action '$action' (start|stop|deallocate|restart|shutdown)\n";
+    }
+    if (Azure::Cost::dry_run()) {
+        out_json(Azure::Cost::quote_change(
+            section => 'vm-power', action => $act, name => $name,
+            detail => { action => $act },
+        ));
+        return;
+    }
     unless (Azure::Http::write_allowed()) {
         die "vm power requires writes: use  azcli --rw vm power ...\n";
     }
@@ -1364,6 +1401,13 @@ sub vm_snapshot {
     local $Azure::Compute::RestorePoint::API = Azure::Opts::api_pin(
         $Azure::Compute::RestorePoint::API, $o->{'api-version'});
 
+    if (Azure::Cost::dry_run()) {
+        out_json(Azure::Cost::quote_change(
+            section => 'restore-point', action => 'add', name => $name,
+            detail => { collection => $o->{collection} },
+        ));
+        return;
+    }
     unless (Azure::Http::write_allowed()) {
         die "vm snapshot requires writes: use  azcli --rw vm snapshot ...\n";
     }
@@ -1496,6 +1540,14 @@ sub cmd_rest {
     my ($method, $url, $body) = @{$o}{qw(method url body)};
     die "rest requires --url\n" unless defined $url && length $url;
     $method = uc($method // 'GET');
+
+    if (Azure::Cost::dry_run() && $method ne 'GET' && $method ne 'HEAD') {
+        out_json(Azure::Cost::quote_change(
+            section => 'rest', action => lc($method), name => $url,
+            detail => { method => $method },
+        ));
+        return;
+    }
 
     my $payload;
     if (defined $body) {

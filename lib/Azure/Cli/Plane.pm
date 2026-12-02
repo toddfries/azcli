@@ -34,6 +34,7 @@ use Azure::Network::PublicIP;
 use Azure::Network::Read;
 use Azure::Storage::Account;
 use Azure::Storage::Blob;
+use Azure::Cost;
 
 sub _out {
     print encode_json($_[0]);
@@ -59,6 +60,41 @@ sub _need_write {
     my ($what) = @_;
     return if Azure::Http::write_allowed();
     die "$what requires writes: use azcli --rw ...\n";
+}
+
+# Dry-run prints the cost of this change and does not call Azure.
+# Returns true when the caller should stop. A missing rate is a gap, not a zero.
+sub _dry {
+    my ($section, $change) = @_;
+    return 0 unless Azure::Cost::dry_run();
+    my $report = eval { Azure::Cost::quote_change(section => $section, %{ $change // {} }) };
+    if ($@) {
+        warn "cost: $@";
+        exit 1;
+    }
+    _out($report);
+    return 1;
+}
+
+sub _cost_period {
+    my ($o) = @_;
+    return unless defined $o->{period} && length $o->{period};
+    eval { Azure::Cost::set_period($o->{period}) };
+    if ($@) {
+        warn $@;
+        exit 2;
+    }
+}
+
+sub _emit_cost {
+    my ($o, $report) = @_;
+    my $fmt = lc($o->{format} // 'json');
+    die "invalid --format '$fmt' (json|text)\n" unless $fmt =~ /^(json|text)$/;
+    if ($fmt eq 'text') {
+        print Azure::Cost::format_text($report);
+        return;
+    }
+    _out($report);
 }
 
 sub _try {
@@ -132,9 +168,10 @@ sub cmd_group {
             need => [qw(sub name location)],
             defaults => { sub => _subdefault() },
         );
-        _need_write('group create');
         local $Azure::Resources::API = Azure::Opts::api_pin($Azure::Resources::API, $o->{'api-version'});
         my $body = Azure::Resources::group_body(location => $o->{location});
+        return if _dry('group', { action => 'add', name => $o->{name}, detail => { location => $o->{location} } });
+        _need_write('group create');
         _out(_try('group create', sub {
             Azure::Resources::put_group(_token(), $o->{sub}, $o->{name}, $body, timeout => $o->{timeout});
         }));
@@ -147,6 +184,7 @@ sub cmd_group {
             need => [qw(sub name)],
             defaults => { sub => _subdefault() },
         );
+        return if _dry('group', { action => 'remove', name => $o->{name} });
         _need_write('group delete');
         local $Azure::Resources::API = Azure::Opts::api_pin($Azure::Resources::API, $o->{'api-version'});
         my $res = _try('group delete', sub {
@@ -207,6 +245,7 @@ sub cmd_disk {
             return;
         }
         my $o = _opts(\@args, spec => [qw(sub=s rg=s name=s timeout=i)], init => { timeout => 1800 }, need => [qw(sub rg name)], defaults => { sub => _subdefault() });
+        return if _dry('disk', { action => 'remove', name => $o->{name} });
         _need_write('disk delete');
         local $Azure::Compute::Disk::API = Azure::Opts::api_pin($Azure::Compute::Disk::API, $o->{'api-version'});
         my $res = _try('disk delete', sub { Azure::Compute::Disk::remove(_token(), $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}) });
@@ -220,7 +259,6 @@ sub cmd_disk {
             need => [qw(sub rg name location)],
             defaults => { sub => _subdefault() },
         );
-        _need_write('disk create');
         local $Azure::Compute::Disk::API = Azure::Opts::api_pin($Azure::Compute::Disk::API, $o->{'api-version'});
         my $modes = 0;
         $modes++ if defined $o->{'size-gb'};
@@ -246,6 +284,14 @@ sub cmd_disk {
                 sku => $o->{sku}, zone => $o->{zone}, os_type => $o->{'os-type'},
             );
         }
+        return if _dry('disk', {
+            action => 'add', name => $o->{name},
+            detail => {
+                location => $o->{location}, size_gb => $o->{'size-gb'}, sku => $o->{sku},
+                source => $o->{source}, upload_bytes => $o->{'upload-bytes'}, os_type => $o->{'os-type'},
+            },
+        });
+        _need_write('disk create');
         _out(_try('disk create', sub {
             Azure::Compute::Disk::put(_token(), $o->{sub}, $o->{rg}, $o->{name}, $body, timeout => $o->{timeout});
         }));
@@ -258,6 +304,10 @@ sub cmd_disk {
             need => [qw(sub rg name)],
             defaults => { sub => _subdefault() },
         );
+        return if _dry('disk-transfer', {
+            action => $subcmd, name => $o->{name},
+            detail => { kind => 'disk', access => $o->{access} },
+        });
         _need_write("disk $subcmd");
         local $Azure::Compute::Disk::API = Azure::Opts::api_pin($Azure::Compute::Disk::API, $o->{'api-version'});
         my $res = _try("disk $subcmd", sub {
@@ -285,6 +335,10 @@ sub _disk_transfer {
         need => [qw(sub rg name file)],
         defaults => { sub => _subdefault() },
     );
+    return if _dry('disk-transfer', {
+        action => $subcmd, name => $o->{name},
+        detail => { kind => $kind, file => $o->{file} },
+    });
     _need_write("$kind $subcmd");
     my $pkg = $kind eq 'snapshot' ? 'Azure::Compute::Snapshot' : 'Azure::Compute::Disk';
     local $Azure::Compute::Disk::API = Azure::Opts::api_pin($Azure::Compute::Disk::API, $o->{'api-version'});
@@ -369,6 +423,7 @@ sub cmd_snapshot {
     }
     if ($subcmd eq 'delete') {
         my $o = _opts(\@args, spec => [qw(sub=s rg=s name=s timeout=i)], init => { timeout => 1800 }, need => [qw(sub rg name)], defaults => { sub => _subdefault() });
+        return if _dry('snapshot', { action => 'remove', name => $o->{name} });
         _need_write('snapshot delete');
         local $Azure::Compute::Snapshot::API = Azure::Opts::api_pin($Azure::Compute::Snapshot::API, $o->{'api-version'});
         my $res = _try('snapshot delete', sub { Azure::Compute::Snapshot::remove(_token(), $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}) });
@@ -382,7 +437,6 @@ sub cmd_snapshot {
             need => [qw(sub rg name location)],
             defaults => { sub => _subdefault() },
         );
-        _need_write('snapshot create');
         local $Azure::Compute::Snapshot::API = Azure::Opts::api_pin($Azure::Compute::Snapshot::API, $o->{'api-version'});
         my $src = $o->{disk} || $o->{source};
         die "snapshot create needs --disk (disk name or ARM id)\n" unless defined $src && length $src;
@@ -390,6 +444,11 @@ sub cmd_snapshot {
         my %body_arg = (location => $o->{location}, source => $src, sku => $o->{sku});
         $body_arg{incremental} = $o->{incremental} ? 1 : 0 if $o->{incremental};
         my $body = Azure::Compute::Snapshot::copy_body(%body_arg);
+        return if _dry('snapshot', {
+            action => 'add', name => $o->{name},
+            detail => { location => $o->{location}, disk => $src, sku => $o->{sku}, incremental => $o->{incremental} ? 1 : 0 },
+        });
+        _need_write('snapshot create');
         _out(_try('snapshot create', sub {
             Azure::Compute::Snapshot::put(_token(), $o->{sub}, $o->{rg}, $o->{name}, $body, timeout => $o->{timeout});
         }));
@@ -402,6 +461,10 @@ sub cmd_snapshot {
             need => [qw(sub rg name)],
             defaults => { sub => _subdefault() },
         );
+        return if _dry('disk-transfer', {
+            action => $subcmd, name => $o->{name},
+            detail => { kind => 'snapshot', access => $o->{access} },
+        });
         _need_write("snapshot $subcmd");
         local $Azure::Compute::Snapshot::API = Azure::Opts::api_pin($Azure::Compute::Snapshot::API, $o->{'api-version'});
         my $res = _try("snapshot $subcmd", sub {
@@ -434,12 +497,16 @@ sub cmd_vnet {
             need => [qw(sub rg name location prefix)],
             defaults => { sub => _subdefault() },
         );
-        _need_write('vnet create');
         local $Azure::Network::VNet::API = Azure::Opts::api_pin($Azure::Network::VNet::API, $o->{'api-version'});
         my $body = Azure::Network::VNet::create_body(
             location => $o->{location}, prefix => $o->{prefix},
             subnet => $o->{subnet}, subnet_prefix => $o->{'subnet-prefix'},
         );
+        return if _dry('vnet', {
+            action => 'add', name => $o->{name},
+            detail => { location => $o->{location}, prefix => $o->{prefix} },
+        });
+        _need_write('vnet create');
         _out(_try('vnet create', sub {
             Azure::Network::VNet::put(_token(), $o->{sub}, $o->{rg}, $o->{name}, $body, timeout => $o->{timeout});
         }));
@@ -470,6 +537,7 @@ sub _dispatch_net {
     }
     if ($subcmd eq 'delete') {
         my $o = _opts($args, spec => [qw(sub=s rg=s name=s timeout=i)], init => { timeout => 1800 }, need => [qw(sub rg name)], defaults => { sub => _subdefault() });
+        return 1 if _dry($what, { action => 'remove', name => $o->{name} });
         _need_write("$what delete");
         local ${"${pkg}::API"} = Azure::Opts::api_pin(${"${pkg}::API"}, $o->{'api-version'});
         my $res = _try("$what delete", sub { $pkg->remove(_token(), $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}) });
@@ -501,11 +569,15 @@ sub cmd_subnet {
             need => [qw(sub rg vnet name prefix)],
             defaults => { sub => _subdefault() },
         );
-        _need_write('subnet create');
         local $Azure::Network::Subnet::API = Azure::Opts::api_pin($Azure::Network::Subnet::API, $o->{'api-version'});
         my $nsg_id = _same_rg_id($o->{nsg},
             sub => $o->{sub}, rg => $o->{rg}, provider => 'Microsoft.Network', type => 'networkSecurityGroups');
         my $body = Azure::Network::Subnet::create_body(prefix => $o->{prefix}, nsg_id => $nsg_id);
+        return if _dry('subnet', {
+            action => 'add', name => $o->{name},
+            detail => { vnet => $o->{vnet}, prefix => $o->{prefix} },
+        });
+        _need_write('subnet create');
         _out(_try('subnet create', sub {
             Azure::Network::Subnet::put(_token(), $o->{sub}, $o->{rg}, $o->{vnet}, $o->{name}, $body, timeout => $o->{timeout});
         }));
@@ -518,6 +590,7 @@ sub cmd_subnet {
             need => [qw(sub rg vnet name)],
             defaults => { sub => _subdefault() },
         );
+        return if _dry('subnet', { action => 'remove', name => $o->{name}, detail => { vnet => $o->{vnet} } });
         _need_write('subnet delete');
         local $Azure::Network::Subnet::API = Azure::Opts::api_pin($Azure::Network::Subnet::API, $o->{'api-version'});
         my $res = _try('subnet delete', sub {
@@ -542,11 +615,15 @@ sub cmd_public_ip {
             need => [qw(sub rg name location)],
             defaults => { sub => _subdefault() },
         );
-        _need_write('public-ip create');
         local $Azure::Network::PublicIP::API = Azure::Opts::api_pin($Azure::Network::PublicIP::API, $o->{'api-version'});
         my $body = Azure::Network::PublicIP::create_body(
             location => $o->{location}, sku => $o->{sku}, allocation => $o->{allocation}, zone => $o->{zone},
         );
+        return if _dry('public-ip', {
+            action => 'add', name => $o->{name},
+            detail => { location => $o->{location}, sku => $o->{sku}, allocation => $o->{allocation} },
+        });
+        _need_write('public-ip create');
         _out(_try('public-ip create', sub {
             Azure::Network::PublicIP::put(_token(), $o->{sub}, $o->{rg}, $o->{name}, $body, timeout => $o->{timeout});
         }));
@@ -610,9 +687,10 @@ sub nsg_create {
         need => [qw(sub rg name location)],
         defaults => { sub => _subdefault() },
     );
-    _need_write('nsg create');
     local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $o->{'api-version'});
     my $body = Azure::Network::NSG::create_body(location => $o->{location});
+    return if _dry('nsg', { action => 'add', name => $o->{name}, detail => { location => $o->{location} } });
+    _need_write('nsg create');
     _out(_try('nsg create', sub {
         Azure::Network::NSG::put(_token(), $o->{sub}, $o->{rg}, $o->{name}, $body, timeout => $o->{timeout});
     }));
@@ -626,6 +704,7 @@ sub nsg_delete {
         need => [qw(sub rg name)],
         defaults => { sub => _subdefault() },
     );
+    return if _dry('nsg', { action => 'remove', name => $o->{name} });
     _need_write('nsg delete');
     local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $o->{'api-version'});
     my $res = _try('nsg delete', sub { Azure::Network::NSG::remove(_token(), $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}) });
@@ -660,7 +739,6 @@ sub cmd_nsg_rule {
             need => [qw(sub rg nsg name priority dest-port)],
             defaults => { sub => _subdefault() },
         );
-        _need_write('nsg rule add');
         local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $o->{'api-version'});
         my $body = Azure::Network::NSG::rule_body(
             priority => $o->{priority},
@@ -673,6 +751,11 @@ sub cmd_nsg_rule {
             dest_prefix => $o->{'dest-prefix'},
             description => $o->{description},
         );
+        return if _dry('nsg-rule', {
+            action => 'add', name => $o->{name},
+            detail => { nsg => $o->{nsg}, priority => $o->{priority}, dest_port => $o->{'dest-port'} },
+        });
+        _need_write('nsg rule add');
         _out(_try('nsg rule add', sub {
             Azure::Network::NSG::put_rule(_token(), $o->{sub}, $o->{rg}, $o->{nsg}, $o->{name}, $body, timeout => $o->{timeout});
         }));
@@ -685,6 +768,7 @@ sub cmd_nsg_rule {
             need => [qw(sub rg nsg name)],
             defaults => { sub => _subdefault() },
         );
+        return if _dry('nsg-rule', { action => 'remove', name => $o->{name}, detail => { nsg => $o->{nsg} } });
         _need_write('nsg rule remove');
         local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $o->{'api-version'});
         my $res = _try('nsg rule remove', sub {
@@ -704,7 +788,6 @@ sub nic_create {
         need => [qw(sub rg name location)],
         defaults => { sub => _subdefault() },
     );
-    _need_write('nic create');
     local $Azure::Network::NIC::API = Azure::Opts::api_pin($Azure::Network::NIC::API, $o->{'api-version'});
     my $subnet_id = $o->{'subnet-id'};
     if (!defined $subnet_id || !length $subnet_id) {
@@ -722,6 +805,11 @@ sub nic_create {
         nsg_id => _same_rg_id($o->{nsg}, sub => $o->{sub}, rg => $o->{rg}, provider => 'Microsoft.Network', type => 'networkSecurityGroups'),
         public_ip_id => _same_rg_id($o->{'public-ip'}, sub => $o->{sub}, rg => $o->{rg}, provider => 'Microsoft.Network', type => 'publicIPAddresses'),
     );
+    return if _dry('nic', {
+        action => 'add', name => $o->{name},
+        detail => { location => $o->{location}, public_ip => $o->{'public-ip'} },
+    });
+    _need_write('nic create');
     _out(_try('nic create', sub {
         Azure::Network::NIC::put(_token(), $o->{sub}, $o->{rg}, $o->{name}, $body, timeout => $o->{timeout});
     }));
@@ -735,6 +823,7 @@ sub nic_delete {
         need => [qw(sub rg name)],
         defaults => { sub => _subdefault() },
     );
+    return if _dry('nic', { action => 'remove', name => $o->{name} });
     _need_write('nic delete');
     local $Azure::Network::NIC::API = Azure::Opts::api_pin($Azure::Network::NIC::API, $o->{'api-version'});
     my $res = _try('nic delete', sub { Azure::Network::NIC::remove(_token(), $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}) });
@@ -749,7 +838,6 @@ sub vm_create {
         need => [qw(sub rg name location nic)],
         defaults => { sub => _subdefault() },
     );
-    _need_write('vm create');
     local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
     my $nic_id = _same_rg_id($o->{nic},
         sub => $o->{sub}, rg => $o->{rg}, provider => 'Microsoft.Network', type => 'networkInterfaces');
@@ -769,6 +857,14 @@ sub vm_create {
         os_disk_delete => $o->{'os-disk-delete'},
         zone => $o->{zone},
     );
+    return if _dry('vm', {
+        action => 'add', name => $o->{name},
+        detail => {
+            location => $o->{location}, size => $o->{size}, image => $o->{image},
+            os_disk_sku => $o->{'os-disk-sku'},
+        },
+    });
+    _need_write('vm create');
     _out(_try('vm create', sub {
         Azure::Compute::VM::put(_token(), $o->{sub}, $o->{rg}, $o->{name}, $body, timeout => $o->{timeout});
     }));
@@ -829,11 +925,15 @@ sub _storage_account {
             need => [qw(sub rg name location)],
             defaults => { sub => _subdefault() },
         );
-        _need_write('storage account create');
         local $Azure::Storage::Account::API = Azure::Opts::api_pin($Azure::Storage::Account::API, $o->{'api-version'});
         my $body = Azure::Storage::Account::create_body(
             name => $o->{name}, location => $o->{location}, sku => $o->{sku}, kind => $o->{kind},
         );
+        return if _dry('storage-account', {
+            action => 'add', name => $o->{name},
+            detail => { location => $o->{location}, sku => $o->{sku}, kind => $o->{kind} },
+        });
+        _need_write('storage account create');
         _out(_try('storage account create', sub {
             Azure::Storage::Account::put(_token(), $o->{sub}, $o->{rg}, $o->{name}, $body, timeout => $o->{timeout});
         }));
@@ -841,6 +941,7 @@ sub _storage_account {
     }
     if ($subcmd eq 'delete') {
         my $o = _opts($args, spec => [qw(sub=s rg=s name=s timeout=i)], init => { timeout => 1800 }, need => [qw(sub rg name)], defaults => { sub => _subdefault() });
+        return if _dry('storage-account', { action => 'remove', name => $o->{name} });
         _need_write('storage account delete');
         local $Azure::Storage::Account::API = Azure::Opts::api_pin($Azure::Storage::Account::API, $o->{'api-version'});
         my $res = _try('storage account delete', sub {
@@ -851,6 +952,7 @@ sub _storage_account {
     }
     if ($subcmd eq 'keys') {
         my $o = _opts($args, spec => [qw(sub=s rg=s name=s)], need => [qw(sub rg name)], defaults => { sub => _subdefault() });
+        return if _dry('storage-keys', { action => 'keep', name => $o->{name} });
         _need_write('storage account keys');
         local $Azure::Storage::Account::API = Azure::Opts::api_pin($Azure::Storage::Account::API, $o->{'api-version'});
         _out(_try('storage account keys', sub { Azure::Storage::Account::list_keys(_token(), $o->{sub}, $o->{rg}, $o->{name}) }));
@@ -867,8 +969,14 @@ sub _storage_container {
         spec => [qw(account=s name=s sas=s account-key=s suffix=s)],
         need => $need,
     );
-    _need_write('storage container ' . $subcmd) if $subcmd ne 'list';
     die "usage: azcli storage container list|create|delete ...\n" unless $subcmd =~ /^(list|create|delete)$/;
+    if ($subcmd ne 'list') {
+        my $action = $subcmd eq 'delete' ? 'remove' : 'add';
+        return if _dry('storage-container', {
+            action => $action, name => $o->{name}, detail => { account => $o->{account} },
+        });
+        _need_write('storage container ' . $subcmd);
+    }
     my $auth = _blob_auth($o);
     my %common = (account => $o->{account}, suffix => $o->{suffix}, auth => $auth, container => $o->{name});
     if ($subcmd eq 'list') {
@@ -897,7 +1005,18 @@ sub _storage_blob {
         init => { type => 'block' },
         need => \@need,
     );
-    _need_write('storage blob ' . $subcmd) if $subcmd ne 'list' && $subcmd ne 'get';
+    if ($subcmd eq 'put') {
+        my $type = lc($o->{type} // 'block');
+        die "blob --type must be block or page\n" unless $type =~ /^(block|page)$/;
+    }
+    if ($subcmd ne 'list' && $subcmd ne 'get') {
+        my $action = $subcmd eq 'delete' ? 'remove' : 'add';
+        return if _dry('blob', {
+            action => $action, name => $o->{name},
+            detail => { account => $o->{account}, container => $o->{container}, type => $o->{type} },
+        });
+        _need_write('storage blob ' . $subcmd);
+    }
     my $auth = _blob_auth($o);
     my %common = (
         account => $o->{account}, container => $o->{container}, blob => $o->{name},
@@ -938,6 +1057,51 @@ sub _storage_blob {
         copyStatus => $res->{headers}{'x-ms-copy-status'},
         copyId => $res->{headers}{'x-ms-copy-id'},
     });
+}
+
+sub cmd_cost {
+    my $subcmd = shift @_ // '';
+    my @args = @_;
+    if ($subcmd eq 'sections') {
+        my $o = _opts(\@args, spec => [qw(period=s format=s)], init => { format => 'json' }, no_api => 1);
+        _cost_period($o);
+        _emit_cost($o, Azure::Cost::sections_report());
+        return;
+    }
+    if ($subcmd eq 'total' || $subcmd eq 'compare') {
+        my $o = _opts(\@args,
+            spec => [qw(sub=s rg=s period=s format=s)],
+            init => { format => 'json' },
+            need => ['sub'],
+            defaults => { sub => _subdefault() },
+        );
+        _cost_period($o);
+        local $Azure::Resources::API = Azure::Opts::api_pin($Azure::Resources::API, $o->{'api-version'});
+        my $resources = _try('cost ' . $subcmd, sub {
+            Azure::Resources::list_resources(_token(), sub => $o->{sub}, rg => $o->{rg});
+        });
+        my $groups = [];
+        if (!defined $o->{rg} || !length $o->{rg}) {
+            $groups = _try('cost groups', sub { Azure::Resources::list_groups(_token(), $o->{sub}) });
+        }
+        my $ours = Azure::Cost::quote_inventory(resources => $resources, groups => $groups);
+        if ($subcmd eq 'total') {
+            _emit_cost($o, $ours);
+            return;
+        }
+        my $theirs = eval { Azure::Cost::fetch_azure(token => _token(), sub => $o->{sub}) };
+        if ($@) {
+            my $e = $@;
+            $e =~ s/\s+\z//;
+            warn "cost compare: Azure total unavailable: $e\n";
+            $theirs = { ok => 0, error => $e, source => 'Microsoft.CostManagement/query' };
+        }
+        _emit_cost($o, Azure::Cost::compare($ours, $theirs));
+        return;
+    }
+    die "usage: azcli cost sections [--period hour|month] [--format json|text]\n"
+        . "       azcli cost total [--sub ID] [--rg NAME] [--period hour|month] [--format json|text]\n"
+        . "       azcli cost compare [--sub ID] [--rg NAME] [--period hour|month] [--format json|text]\n";
 }
 
 1;

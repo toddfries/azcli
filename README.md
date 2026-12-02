@@ -4,6 +4,8 @@ Azure control-plane client in Perl. It signs in, lists what is in a subscription
 
 **GET by default.** Inventory, compare, status, wait, and activity log only GET. PUT, POST, PATCH, and DELETE require `azcli --rw` (or `--read-write`, or `AZCLI_RW=1`). OAuth is not Azure RBAC; writes still need Contributor or the specific data action. The ARM token is not a blob token.
 
+**Cost.** `azcli --dry-run` prints what a write would add and does not call Azure. `--cost-period hour` or `month` (default month, 730 hours) selects the period. `azcli cost total` sums every priced object the resource list can see. `azcli cost compare` places that sum next to Azure Cost Management month-to-date actual. A section with no rate is a gap, so early totals are incomplete on purpose. `azcli cost sections` lists what is still missing.
+
 ## License
 
 ISC-style terms: see `LICENSE`. The same copyright and permission notice must appear at the top of every Perl file (`bin/`, `lib/`, `t/`). New code should copy the header from `bin/azcli` or `AGENTS.md`; `t/license.t` enforces this.

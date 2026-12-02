@@ -57,9 +57,20 @@ sub apply_env_write_flag {
     return $ALLOW_WRITE;
 }
 
+# The Cost Management query POST does not change a resource. read_query is
+# accepted only for that URL. Every other non-GET still needs --rw.
+sub cost_query_allowed {
+    my ($method, $url) = @_;
+    return 0 unless defined $method && uc($method) eq 'POST';
+    return 0 unless defined $url;
+    return $url =~ m{\Ahttps://management\.azure\.com/subscriptions/[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/providers/Microsoft\.CostManagement/query(?:\?|\z)}
+        ? 1 : 0;
+}
+
 sub _assert_method_allowed {
-    my ($method) = @_;
+    my ($method, $url, $read_query) = @_;
     return if $method eq 'GET' || $method eq 'HEAD';
+    return if $read_query && cost_query_allowed($method, $url);
     apply_env_write_flag() unless $ALLOW_WRITE;
     return if $ALLOW_WRITE;
     croak "Azure write blocked: HTTP $method requires --rw (or AZCLI_RW=1). "
@@ -77,7 +88,7 @@ sub request {
     my $raw_body = $arg{raw_body} ? 1 : 0;
     my %accept = map { $_ => 1 } @{ $arg{accept_status} // [] };
 
-    _assert_method_allowed($method);
+    _assert_method_allowed($method, $url, $arg{read_query});
 
     my $req = HTTP::Request->new($method, $url);
     $req->header(Authorization => "Bearer $token") if defined $token && length $token;

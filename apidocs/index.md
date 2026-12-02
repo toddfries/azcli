@@ -9,6 +9,7 @@ compute|vm.md vm-instance-view.md vm-power.md vm-create.md vm-restore-point.md d
 storage|account.md blob.md
 monitor|activity-log.md
 recovery|asr.md
+cost|report.md
 dr|nsg-compare.md vm-compare.md mac-nic-preserve.md
 # write gate
 default GET-only; azcli --rw or AZCLI_RW=1 enables PUT/POST/PATCH/DELETE (AGENTS.md)
@@ -22,3 +23,4 @@ blob data|x-ms-version 2023-11-03
 # todo
 resource-graph|KQL across subs; see arm/resource-graph.md. not a client yet
 effective-nsg|NIC applied rules later
+cost-rates|collector landed (cost/report.md). still missing: public-ip vm vm-power disk snapshot restore-point disk-transfer storage-account blob lb nat private-endpoint appgw asr rest

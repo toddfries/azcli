@@ -119,6 +119,18 @@
 .Op Fl -method Ar GET|PUT|POST|PATCH|DELETE
 .Fl -url Ar url
 .Op Fl -body Ar json|-
+.Nm
+.Cm cost sections
+.Op Fl -period Ar hour|month
+.Op Fl -format Ar json|text
+.Nm
+.Cm cost total
+.Op Fl -sub Ar id
+.Op Fl -period Ar hour|month
+.Nm
+.Cm cost compare
+.Op Fl -sub Ar id
+.Op Fl -period Ar hour|month
 .Sh DESCRIPTION
 .Nm
 obtains an OAuth2 access token for Azure Resource Manager
@@ -145,6 +157,12 @@ transfer, and blob storage.
 Disaster-recovery compare of NSGs and VMs in two regions of one
 subscription remains.
 Resource Graph is not implemented.
+.Fl -dry-run
+on a write prints the cost of that change and does not call Azure.
+.Fl -cost-period Ar hour|month
+selects the period
+.Pq default month, 730 hours .
+A section with no rate is reported as a gap and is not counted as zero.
 .Cm activity list
 reads the subscription Activity Log
 .Pq control-plane journal: start/stop/deallocate and other management ops
@@ -528,6 +546,45 @@ The signed-in user also needs a blob data role.
 defaults to a block blob;
 .Fl -type Ar page
 writes a page blob.
+.Ss cost
+.Nm
+.Cm cost sections
+lists each cost section and whether it has a rate.
+.Nm
+.Cm cost total
+sums the priced objects visible to the subscription resource list and to resource groups.
+.Nm
+.Cm cost compare
+prints that sum beside Azure Cost Management actual cost for the month to date.
+That query is a read
+.Pq API 2023-11-01
+and does not need
+.Fl -rw .
+.Pp
+.Fl -dry-run
+stops before the write.
+.Fl -cost-period Ar hour
+or
+.Cm month
+chooses the run-rate
+.Pq also Ev AZCLI_COST_PERIOD .
+Free objects
+.Pq resource groups, virtual networks, subnets, NSGs, rules, NICs, route tables, containers, and key listing
+report zero.
+Compute, disks, disk snapshots, restore points, public IPs, storage usage, blobs, load balancers, NAT gateways, private endpoints, application gateways, Site Recovery, and raw
+.Cm rest
+are gaps until a rate is added.
+.Cm vm power
+with
+.Fl -action Ar stop
+stays allocated, so its compute effect is unchanged.
+.Cm shutdown
+and
+.Cm deallocate
+decrease compute.
+Disks and public IPs remain separate lines.
+Early totals are incomplete while any gap is present.
+A full-month run-rate will not equal a month-to-date Azure bill.
 .Sh EXIT STATUS
 .Ex -std
 .Sh FILES
