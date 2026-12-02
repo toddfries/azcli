@@ -367,7 +367,7 @@ sub _disk_transfer {
     }
     my $access = $subcmd eq 'upload' ? 'Write' : 'Read';
     my $grant = _try("$kind grant-access", sub {
-        $pkg->grant($tok, $o->{sub}, $o->{rg}, $o->{name},
+        _pkg_call($pkg, 'grant', $tok, $o->{sub}, $o->{rg}, $o->{name},
             access => $access, duration => $o->{duration}, timeout => $o->{timeout});
     });
     my $sas = Azure::Arm::access_sas($grant);
@@ -377,7 +377,7 @@ sub _disk_transfer {
         if ($subcmd eq 'upload') {
             Azure::Compute::DiskIO::upload_pages(sas => $sas, path => $o->{file}, size => $size);
         } else {
-            my $obj = $pkg->get($tok, $o->{sub}, $o->{rg}, $o->{name});
+            my $obj = _pkg_call($pkg, 'get', $tok, $o->{sub}, $o->{rg}, $o->{name});
             my $bytes = $o->{'vhd-bytes'};
             $bytes = Azure::Compute::DiskIO::vhd_size_from_disk($obj) unless defined $bytes && length $bytes;
             Azure::Compute::DiskIO::download_pages(sas => $sas, path => $o->{file}, size => $bytes);
@@ -385,7 +385,7 @@ sub _disk_transfer {
         1;
     } or do { $err = $@; };
     my $revoke_err;
-    eval { $pkg->revoke($tok, $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}); 1 }
+    eval { _pkg_call($pkg, 'revoke', $tok, $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}); 1 }
         or do { $revoke_err = $@; };
     if ($err) {
         warn "$kind $subcmd failed: $err";
@@ -515,6 +515,14 @@ sub cmd_vnet {
     die "usage: azcli vnet list|get|create|delete ...\n";
 }
 
+# These packages export plain subs. A method call would put the package
+# name in the token slot and the token in the subscription slot.
+sub _pkg_call {
+    my ($pkg, $name, @args) = @_;
+    my $fn = $pkg->can($name) or die "$pkg has no $name\n";
+    return $fn->(@args);
+}
+
 sub _dispatch_net {
     my ($what, $pkg, $subcmd, $args) = @_;
     no strict 'refs';
@@ -523,7 +531,10 @@ sub _dispatch_net {
         local ${"${pkg}::API"} = Azure::Opts::api_pin(${"${pkg}::API"}, $o->{'api-version'});
         my $list = _try("$what list", sub {
             my $tok = _token();
-            $o->{rg} ? $pkg->list_rg($tok, $o->{sub}, $o->{rg}) : $pkg->list_subscription($tok, $o->{sub});
+            my $fn = $o->{rg} ? 'list_rg' : 'list_subscription';
+            return $o->{rg}
+                ? _pkg_call($pkg, $fn, $tok, $o->{sub}, $o->{rg})
+                : _pkg_call($pkg, $fn, $tok, $o->{sub});
         });
         $list = Azure::Arm::filter_location($list, $o->{location}) if $o->{location};
         _out($list);
@@ -532,7 +543,7 @@ sub _dispatch_net {
     if ($subcmd eq 'get') {
         my $o = _opts($args, spec => [qw(sub=s rg=s name=s)], need => [qw(sub rg name)], defaults => { sub => _subdefault() });
         local ${"${pkg}::API"} = Azure::Opts::api_pin(${"${pkg}::API"}, $o->{'api-version'});
-        _out(_try("$what get", sub { $pkg->get(_token(), $o->{sub}, $o->{rg}, $o->{name}) }));
+        _out(_try("$what get", sub { _pkg_call($pkg, 'get', _token(), $o->{sub}, $o->{rg}, $o->{name}) }));
         return 1;
     }
     if ($subcmd eq 'delete') {
@@ -540,7 +551,7 @@ sub _dispatch_net {
         return 1 if _dry($what, { action => 'remove', name => $o->{name} });
         _need_write("$what delete");
         local ${"${pkg}::API"} = Azure::Opts::api_pin(${"${pkg}::API"}, $o->{'api-version'});
-        my $res = _try("$what delete", sub { $pkg->remove(_token(), $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}) });
+        my $res = _try("$what delete", sub { _pkg_call($pkg, 'remove', _token(), $o->{sub}, $o->{rg}, $o->{name}, timeout => $o->{timeout}) });
         _out({ ok => \1, name => $o->{name}, result => $res });
         return 1;
     }

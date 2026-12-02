@@ -9,3 +9,4 @@ local/
 .env
 snapshots/*.json
 !snapshots/.gitkeep
+log/

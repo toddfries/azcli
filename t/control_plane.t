@@ -21,6 +21,7 @@ use lib "$FindBin::Bin/../lib";
 use Test::More;
 use File::Temp qw(tempfile);
 use Azure::Arm;
+use Azure::Cli::Plane;
 use Azure::Resources;
 use Azure::Compute::Disk;
 use Azure::Compute::DiskIO;
@@ -283,5 +284,12 @@ my $id = Azure::Arm::arm_id(
     name => 'vnet', child => 'subnets', child_name => 'sub',
 );
 is($id, "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.Network/virtualNetworks/vnet/subnets/sub", 'subnet id');
+
+{
+    package AzcliCallProbe;
+    sub list_subscription { return [@_]; }
+}
+my $called = Azure::Cli::Plane::_pkg_call('AzcliCallProbe', 'list_subscription', 'token-value', 'sub-id');
+is_deeply($called, ['token-value', 'sub-id'], 'package call keeps the token out of the subscription slot');
 
 done_testing();

@@ -29,3 +29,7 @@ The VM restore-point command is `azcli vm restorepoint`. Disk snapshots stay `sn
 ## 2026-12-02 resource graph
 Left in future-todo. Not required for costing.
 cost total uses the ARM resources list. cost compare uses Cost Management query.
+
+## 2026-12-02 vnet list
+vnet list and public-ip list passed the access token as the subscription.
+The subs are plain functions. _pkg_call passes the token in the first argument.
