@@ -1,6 +1,6 @@
 # apidocs
 agent: open index then ONLY topic file(s) needed. never bulk-read. fetch Learn only on miss→munge→write topic.
-goal: Azure control plane for this subscription. DR compare (NSG + VM, two regions) stays. auth A=pkce B=device C=az-token. inventory is ARM resources list, not resource-graph (todo).
+goal: Azure control plane for this subscription. DR compare (NSG + VM, two regions) stays. auth A=pkce B=device, plus sp. inventory is ARM resources list, not resource-graph (todo).
 # map
 auth|oauth2.md scopes.md token-cache.md
 arm|subscriptions.md pagination.md resources.md groups.md

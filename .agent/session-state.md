@@ -16,3 +16,8 @@ VM create still boots the guest; shutdown then deallocate is the existing power 
 Collector is Azure::Cost. azcli cost sections|total|compare and --dry-run --cost-period hour|month.
 Gaps are unpriced sections, not zeros. Free lines are groups, vnets, subnets, NSGs, rules, NICs, route tables, containers, and key listing.
 No priced backfill was started. The cutoff was 15:45 CST and the clock was already past it.
+
+## 2026-12-02 az removed
+azcli no longer calls the az program. Login is device, then PKCE, or sp.
+--mode az is rejected. An expired cache saved with mode az must be replaced by azcli login.
+scripts/asr-mac-drill.sh is gone; it only drove az.

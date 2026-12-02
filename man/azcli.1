@@ -8,7 +8,7 @@
 .Nm
 .Op Fl -rw
 .Cm login
-.Op Fl -mode Ar auto|pkce|device|az|sp
+.Op Fl -mode Ar auto|pkce|device|sp
 .Op Fl -no-browser
 .Nm
 .Cm logout
@@ -184,21 +184,14 @@ Tokens are cached in
 .Pq mode 0600 .
 .Pp
 .Cm login
-modes (short-term: success by any means; long-term prefer
+modes (auto tries device, then PKCE; long-term prefer
 .Ar pkce ) :
 .Bl -tag -width device
 .It Ar auto
 Try
-.Ar az ,
-then
 .Ar device ,
 then
 .Ar pkce .
-.It Ar az
-Use
-.Xr az 1
-.Cm account get-access-token
-if Azure CLI is installed and logged in.
 .It Ar device
 OAuth2 device code flow.
 Print a URL and user code; complete sign-in in a browser.
@@ -214,9 +207,9 @@ and an app registration with a secret.
 .Pp
 Default
 .Ar client_id
-is the public Microsoft Azure CLI application
+is the public client
 .Pq Li 04b07795-8ddb-461a-bbee-02f9e1bf7b46
-so device/PKCE can work without creating an app registration first.
+so device and PKCE can work without creating an app registration first.
 For long-term use, register your own public client; see
 .Xr azcli-setup 7 .
 .Sh CONFIGURATION

@@ -17,6 +17,7 @@
 use strict;
 use warnings;
 use FindBin;
+use File::Find;
 use Test::More;
 
 my $bin = "$FindBin::Bin/../bin/azcli";
@@ -40,7 +41,9 @@ sub run_cli {
     like($out, qr/nic list/, 'help mentions nic list');
     like($out, qr/activity list/, 'help mentions activity list');
     like($out, qr/asr status/, 'help mentions asr status');
-    like($out, qr/asr-mac-drill/, 'help mentions drill script');
+    unlike($out, qr/asr-mac-drill/, 'help does not mention the removed drill script');
+    like($out, qr/auto\|pkce\|device\|sp/, 'help login modes');
+    unlike($out, qr/device\|az\|sp/, 'help does not offer mode az');
     like($out, qr/shutdown/, 'help mentions shutdown');
     like($out, qr/vm snapshot/, 'help mentions vm snapshot');
     like($out, qr/api-version/, 'help mentions per-command api version');
@@ -188,6 +191,37 @@ sub run_cli {
     my ($rc, $out) = run_cli('snapshot', 'create', '--rg', 'rg1', '--name', 's1', '--location', 'eastus', '--disk', 'd1');
     isnt($rc, 0, 'snapshot create without --rw fails');
     like($out, qr/--rw|required|write/i, 'snapshot create hints write or required');
+}
+
+{
+    my ($rc, $out) = run_cli('login', '--mode', 'az');
+    isnt($rc, 0, 'mode az is rejected');
+    like($out, qr/does not call az/, 'mode az explains that the program does not call az');
+    unlike($out, qr/get-access-token/, 'mode az does not ask az for a token');
+}
+
+{
+    my $root = "$FindBin::Bin/..";
+    my @scan = (
+        "$root/lib", "$root/bin", "$root/man", "$root/apidocs",
+        "$root/scripts", "$root/README.md", "$root/future-todo.md",
+    );
+    my @hits;
+    File::Find::find({
+        no_chdir => 1,
+        wanted => sub {
+            return unless -f $_;
+            return if $File::Find::name =~ m{/\.git/};
+            open my $fh, '<', $_ or die "read $_: $!";
+            local $/;
+            my $src = <$fh>;
+            close $fh;
+            my $rel = $File::Find::name;
+            $rel =~ s{^\Q$root\E/}{};
+            push @hits, "$rel calls az" if $src =~ /`az\b|command -v az\b|\baz login\b|\baz account\b/;
+        },
+    }, @scan);
+    is_deeply(\@hits, [], 'program and docs do not call az') or diag(join("\n", @hits));
 }
 
 {

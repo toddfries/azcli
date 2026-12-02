@@ -6,8 +6,10 @@
 .Nd authentication flows used by azcli
 .Sh DESCRIPTION
 .Nm azcli
-supports four ways to get an ARM access token.
-Prefer success first; prefer PKCE long-term.
+supports three ways to get an ARM access token.
+.Ar auto
+tries device code, then PKCE.
+Prefer PKCE long-term.
 .Sh TOKEN CACHE
 .Pa ~/.config/azcli/tokens.json
 fields:
@@ -31,23 +33,10 @@ Returns cached access token if
 .It
 Tries refresh_token grant when present.
 .It
-Re-queries
-.Xr az 1
-if mode was
-.Ar az .
-.It
 Else errors asking you to run
 .Cm azcli login .
+An expired cache with no refresh token cannot be renewed in place.
 .El
-.Sh MODE AZ
-.Bd -literal -offset indent
-az account get-access-token --resource https://management.azure.com -o json
-.Ed
-.Pp
-No client secret.
-Requires Azure CLI installed and
-.Cm az login
-already completed.
 .Sh MODE DEVICE
 .Bd -literal -offset indent
 POST https://login.microsoftonline.com/{tenant}/oauth2/v2.0/devicecode

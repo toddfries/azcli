@@ -158,7 +158,7 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
            --cost-period hour|month (default month, 730 hours; or AZCLI_COST_PERIOD).
            A missing rate is a gap. It is not counted as zero.
 
-  azcli login [--mode auto|pkce|device|az|sp] [--no-browser]
+  azcli login [--mode auto|pkce|device|sp] [--no-browser]
   azcli logout
   azcli token                 # print access token (refresh if needed)
   azcli subs [--api-version VER]
@@ -209,9 +209,6 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
 
   azcli rest --method GET|PUT|POST|PATCH|DELETE --url URL
              [--body JSON|-]     # non-GET requires --rw
-
-  Drill / MAC+ASR lab (multi-step, uses az + azcli):
-    scripts/asr-mac-drill.sh --help
 
   Tip: always quote shell vars: --sub "\$SUB"
 Config: conf/azcli.json or env AZCLI_TENANT AZCLI_SUB AZCLI_CLIENT_ID

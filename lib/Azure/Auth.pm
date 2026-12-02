@@ -113,41 +113,6 @@ sub try_refresh {
     return _store_token_response($cfg, $data, $cache->{mode} // 'refresh');
 }
 
-# C: Azure CLI cached token
-sub login_az_cli {
-    my ($cfg) = @_;
-    my $az = `command -v az 2>/dev/null`;
-    chomp $az;
-    return (undef, "az not installed") unless $az;
-
-    my $json = `az account get-access-token --resource https://management.azure.com -o json 2>/dev/null`;
-    if ($? != 0 || !$json) {
-        return (undef, "az account get-access-token failed (run: az login)");
-    }
-    my $data = eval { decode_json($json) };
-    return (undef, "az token json parse failed") unless $data && $data->{accessToken};
-
-    # expiresOn formats vary: "2026-07-11 12:00:00.000000" or ISO
-    my $exp = time() + 3500;
-    if ($data->{expires_on} && $data->{expires_on} =~ /^\d+$/) {
-        $exp = $data->{expires_on} + 0;
-    } elsif ($data->{expiresOn}) {
-        # best-effort; refresh via az next time
-        $exp = time() + 3000;
-    }
-    my $cache = {
-        access_token  => $data->{accessToken},
-        refresh_token => undef,
-        expires_at    => $exp,
-        tenant        => $data->{tenant} // $cfg->{tenant_id},
-        client_id     => 'az-cli',
-        scope         => 'https://management.azure.com/.default',
-        mode          => 'az',
-    };
-    save_cache($cfg->{token_path}, $cache);
-    return ($cache, undef);
-}
-
 # B: device code flow
 sub login_device {
     my ($cfg, %opt) = @_;
@@ -326,7 +291,7 @@ sub login_client_credentials {
     return (_store_token_response($cfg, $data, 'sp'), undef);
 }
 
-# Try C then existing cache refresh; interactive modes separate
+# Return a cached token, refresh it, or ask for azcli login.
 sub get_access_token {
     my (%opt) = @_;
     my $cfg = $opt{config} // Azure::Config::load();
@@ -336,20 +301,15 @@ sub get_access_token {
         return $cache->{access_token};
     }
 
-    if ($cache && $cache->{mode} && $cache->{mode} eq 'az') {
-        my ($c, $e) = login_az_cli($cfg);
-        return $c->{access_token} if $c;
+    if ($cache && ($cache->{mode} // '') eq 'az') {
+        croak "Cached login used az, which azcli no longer calls. Run: azcli login\n";
     }
 
     if (my $refreshed = try_refresh($cfg, $cache)) {
         return $refreshed->{access_token};
     }
 
-    # last resort: az CLI without prior cache
-    my ($c, $e) = login_az_cli($cfg);
-    return $c->{access_token} if $c;
-
-    croak "No valid token. Run: azcli login\n" . ($e // '');
+    croak "No valid token. Run: azcli login\n";
 }
 
 our $STORAGE_SCOPE = 'https://storage.azure.com/user_impersonation offline_access';
@@ -357,7 +317,6 @@ our $STORAGE_SCOPE = 'https://storage.azure.com/user_impersonation offline_acces
 # A second audience. The ARM access_token is left alone.
 # The refresh token from login can mint a storage token when the app
 # has that delegated permission and the user has consented.
-# mode=az (no refresh token) asks `az account get-access-token`.
 # mode=sp uses client credentials and https://storage.azure.com/.default.
 sub get_scoped_token {
     my (%opt) = @_;
@@ -391,31 +350,6 @@ sub get_scoped_token {
         my $err = $res->decoded_content // '';
         $err = substr($err, 0, 400) if length($err) > 400;
         $opt{_refresh_error} = "storage token refresh failed: " . $res->status_line . "\n$err";
-    }
-
-    if (($cache->{mode} // '') eq 'az' || !$cache->{refresh_token}) {
-        my $resource = $scope;
-        $resource =~ s{/user_impersonation\b.*}{};
-        $resource =~ s{/\.default\b.*}{};
-        if ($resource =~ m{\Ahttps://[A-Za-z0-9.-]+\z}) {
-            my $az = `command -v az 2>/dev/null`;
-            chomp $az;
-            if ($az) {
-                my $json = `az account get-access-token --resource '$resource' -o json 2>/dev/null`;
-                if ($? == 0 && $json) {
-                    my $data = eval { decode_json($json) };
-                    if ($data && $data->{accessToken}) {
-                        $cache->{scopes}{$scope} = {
-                            access_token => $data->{accessToken},
-                            expires_at   => time() + 3000,
-                            scope        => $scope,
-                        };
-                        save_cache($cfg->{token_path}, $cache) if $cfg->{token_path};
-                        return $data->{accessToken};
-                    }
-                }
-            }
-        }
     }
 
     if ($ENV{AZCLI_CLIENT_SECRET}) {
@@ -458,15 +392,13 @@ sub get_scoped_token {
 sub login {
     my (%opt) = @_;
     my $cfg = $opt{config} // Azure::Config::load();
-    my $mode = $opt{mode} // 'auto'; # auto|pkce|device|az|sp
+    my $mode = $opt{mode} // 'auto'; # auto|pkce|device|sp
 
+    if ($mode eq 'az') {
+        return (undef, "mode az was removed; azcli does not call az. Use device, pkce, or sp.\n");
+    }
     if ($mode eq 'auto') {
-        # function first: C → B → A
         my ($c, $e);
-        ($c, $e) = login_az_cli($cfg);
-        return ($c, undef) if $c;
-        print STDERR "mode az: $e\n" if $e;
-
         ($c, $e) = login_device($cfg);
         return ($c, undef) if $c;
         print STDERR "mode device: $e\n" if $e;
@@ -475,7 +407,6 @@ sub login {
         return ($c, undef) if $c;
         return (undef, "all login modes failed; last pkce: $e");
     }
-    if ($mode eq 'az')     { return login_az_cli($cfg); }
     if ($mode eq 'device') { return login_device($cfg); }
     if ($mode eq 'pkce')   { return login_pkce($cfg, %opt); }
     if ($mode eq 'sp')     { return login_client_credentials($cfg, %opt); }

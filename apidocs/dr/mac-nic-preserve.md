@@ -13,7 +13,4 @@ asr wait --name VM --vault --rg
 # azcli (write — requires --rw)
 vm power --action start|stop|deallocate|restart
 rest --method POST|PUT|DELETE --url … [--body]
-# drill script
-scripts/asr-mac-drill.sh --sub SUB [--primary-loc] [--dr-loc] [--prefix] [--from N]
-artifacts: local/asr-mac-drill/ (gitignored via local/)
 # READ default; writes opt-in --rw

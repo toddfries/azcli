@@ -21,38 +21,9 @@ Perl with
 and
 .Nm JSON
 .Pq already used by this tree .
-.It
-Optional:
-.Xr az 1
-Azure CLI for the fastest path
-.Pq mode C .
 .El
-.Sh PATH A FASTEST: AZURE CLI TOKEN
-If you can install and use Azure CLI:
-.Bd -literal -offset indent
-# Alpine example (when package available):
-# apk add azure-cli
-# or Microsoft install script for your OS
-
-az login
-# complete browser/device login as prompted
-
-az account show
-az account set --subscription YOUR-SUBSCRIPTION-ID
-
-cd /path/to/azcli
-\&./bin/azcli login --mode az
-\&./bin/azcli subs
-.Ed
-.Pp
-If
-.Cm azcli login --mode az
-succeeds, you are done for short-term work.
-Tokens still live in
-.Pa ~/.config/azcli/tokens.json
-when azcli wraps az; pure az mode re-queries az when expired.
-.Sh PATH B: DEVICE CODE NO APP REG
-Uses the public Azure CLI client ID already in
+.Sh PATH A: DEVICE CODE
+Uses the public client id already in
 .Pa conf/azcli.json .
 .Bd -literal -offset indent
 cd /path/to/azcli
@@ -69,13 +40,13 @@ Failure modes:
 .It
 Tenant Conditional Access blocks device code flow
 .Pq AADSTS error mentioning device code or policy .
-Fall back to Path C or Path A.
+Fall back to Path B.
 .It
 Consent or admin approval required for Azure Service Management.
-An admin must allow the Azure CLI app or you must use a dedicated app
-.Pq Path D .
+An admin must allow that public client, or you must use a dedicated app
+.Pq Path C .
 .El
-.Sh PATH C: PKCE LOCALHOST
+.Sh PATH B: PKCE LOCALHOST
 Same public client ID; UX like pizauth
 .Pq print URL, browser hits localhost, code captured .
 .Bd -literal -offset indent
@@ -104,12 +75,12 @@ If redirect fails with
 .Em invalid_client
 or
 .Em redirect_uri mismatch ,
-the public Azure CLI client may not accept your ephemeral
+the public client may not accept your ephemeral
 .Li http://localhost:PORT/
 redirect.
-Then use Path B, Path A, or register your own app
-.Pq Path D .
-.Sh PATH D LONG-TERM: YOUR PUBLIC APP REGISTRATION
+Then use Path A, or register your own app
+.Pq Path C .
+.Sh PATH C LONG-TERM: YOUR PUBLIC APP REGISTRATION
 Preferred steady state for mode
 .Ar pkce .
 .Ss Portal steps
@@ -269,8 +240,8 @@ Token OK but RBAC missing
 .It empty NSG list
 Wrong subscription or no NSGs; confirm in portal.
 .It device code blocked
-Conditional Access; use PKCE or
-.Xr az 1 .
+Conditional Access; use PKCE
+.Pq Path B .
 .El
 .Sh SEE ALSO
 .Xr azcli 1 ,

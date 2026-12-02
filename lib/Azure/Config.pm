@@ -23,7 +23,7 @@ use Carp qw(croak);
 # Prefer conf/azcli.local.json (gitignored) or env AZCLI_TENANT / AZCLI_SUB.
 our $DEFAULT_TENANT = '00000000-0000-0000-0000-000000000001';
 our $DEFAULT_SUB    = '00000000-0000-0000-0000-000000000002';
-# Microsoft Azure CLI public client — no secret; used until dedicated app reg exists
+# Public client id with no secret, used until a dedicated app registration exists.
 our $AZURE_CLI_CLIENT_ID = '04b07795-8ddb-461a-bbee-02f9e1bf7b46';
 our $ARM_SCOPE = 'https://management.azure.com/user_impersonation offline_access';
 
