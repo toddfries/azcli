@@ -1,8 +1,8 @@
 # azcli
 
-Read-only Azure ARM tooling in Perl: OAuth login, list subscriptions, list/get/compare NSGs (same sub, two regions) for DR.
+Azure ARM tooling in Perl: OAuth login, subscription inventory, NSG and VM compare across two regions, NIC/MAC, activity log, and ASR status.
 
-**READ-ONLY.** This tool only GETs Azure Resource Manager data. It never creates, updates, or deletes resources.
+**GET by default.** Inventory, compare, status, wait, and activity log only GET. PUT, POST, PATCH, and DELETE require `azcli --rw` (or `--read-write`, or `AZCLI_RW=1`). The write path today is `vm power` and generic `rest`. OAuth is not Azure RBAC; writes still need Contributor or the specific action.
 
 ## License
 
@@ -16,6 +16,8 @@ ISC-style terms: see `LICENSE`. The same copyright and permission notice must ap
 
 ./bin/azcli login          # auto: az → device → pkce
 ./bin/azcli subs
+./bin/azcli vm status
+./bin/azcli --rw vm power --rg RG --name VM --action deallocate
 prove -l t/*.t             # regression suite
 
 # two-region NSG compare (example names/prefixes — use your own)
@@ -64,13 +66,13 @@ mandoc -a man/azcli-setup.7
 
 | Path | Role |
 |------|------|
-| `bin/azcli` | CLI |
-| `lib/Azure/*` | Auth, HTTP, Subs, NSG, Diff, Opts |
+| `bin/azcli` | CLI (`login`, `subs`, `nsg`, `nic`, `vm`, `activity`, `asr`, `rest`) |
+| `lib/Azure/*` | Auth, HTTP, Subs, NSG, NIC, VM, Activity, ASR, Diff, Opts |
 | `conf/` | Non-secret templates + example pair maps |
 | `apidocs/` | compressed ARM facts |
 | `man/` | mandoc pages |
 | `t/` | regression tests |
-| `azcli`, `azcli2` | early prototypes (client_credentials) |
+| `scripts/asr-mac-drill.sh` | lab drill (uses `az` and `azcli`) |
 
 ## Auth
 

@@ -1,11 +1,12 @@
-.Dd July 11, 2026
+.Dd December 2, 2026
 .Dt AZCLI 1
 .Os
 .Sh NAME
 .Nm azcli
-.Nd read-only Azure Resource Manager helper (NSG and VM DR compare)
+.Nd Azure Resource Manager helper (NSG and VM DR compare)
 .Sh SYNOPSIS
 .Nm
+.Op Fl -rw
 .Cm login
 .Op Fl -mode Ar auto|pkce|device|az|sp
 .Op Fl -no-browser
@@ -78,11 +79,50 @@
 .Op Fl -format Ar text|json|both
 .Nm
 .Cm asr vaults|items|jobs
+.Nm
+.Cm asr wait
+.Op Fl -name Ar vm
+.Op Fl -vault Ar name
+.Nm
+.Cm nic list
+.Nm
+.Cm nic get
+.Fl -rg Ar name
+.Fl -name Ar nic
+.Nm
+.Cm vm nics
+.Fl -rg Ar name
+.Fl -name Ar vm
+.Nm
+.Cm vm wait
+.Fl -rg Ar name
+.Fl -name Ar vm
+.Op Fl -power Ar online|offline|running|deallocated
+.Nm
+.Op Fl -rw
+.Cm vm power
+.Fl -rg Ar name
+.Fl -name Ar vm
+.Fl -action Ar start|stop|deallocate|restart
+.Nm
+.Cm rest
+.Op Fl -method Ar GET|PUT|POST|PATCH|DELETE
+.Fl -url Ar url
+.Op Fl -body Ar json|-
 .Sh DESCRIPTION
 .Nm
 obtains an OAuth2 access token for Azure Resource Manager
 .Pq ARM
-and issues read-only REST calls.
+and issues REST calls.
+Default mode is GET-only.
+.Fl -rw
+.Pq or Ev AZCLI_RW=1
+enables PUT, POST, PATCH, and DELETE.
+Without it,
+.Cm vm power
+and any non-GET
+.Cm rest
+call are refused before the request is sent.
 Primary use: list and compare Network Security Groups
 .Pq NSGs
 and virtual machines
@@ -215,6 +255,59 @@ entirely to use
 .Pa conf/azcli.json
 /
 .Ev AZCLI_SUB .
+.Ss vm nics
+Lists NICs attached to one VM, including MAC and private IPs.
+.Ss vm wait
+Polls instance view until
+.Fl -power
+matches, or the timeout expires.
+.Ar online
+includes
+.Ar starting ;
+.Ar offline
+includes
+.Ar stopping
+and
+.Ar deallocating .
+Pass
+.Ar running
+or
+.Ar deallocated
+when the terminal state matters.
+.Ss vm power
+POST start, powerOff, deallocate, or restart.
+Requires
+.Fl -rw .
+.Ar stop
+maps to powerOff
+.Pq VM stopped, compute still allocated .
+.Ar deallocate
+releases compute.
+The command returns when ARM accepts the POST
+.Pq often HTTP 202 ;
+it does not wait.
+Follow with
+.Cm vm wait .
+.Ss nic list
+Lists network interfaces in the subscription or one resource group.
+.Ss nic get
+Fetches one network interface.
+.Fl -full
+prints the ARM object.
+.Ss asr wait
+Poll protected-item state
+.Pq default Protected .
+.Ss rest
+Send one ARM URL.
+GET is allowed by default.
+Other methods require
+.Fl -rw
+and return status plus
+.Li Azure-AsyncOperation ,
+.Li Location ,
+and
+.Li Retry-After
+when ARM sends them.
 .Sh EXIT STATUS
 .Ex -std
 .Sh FILES

@@ -1,0 +1,14 @@
+# azcli crib
+sourced 20261202. agent-core index last 2026-10-29. Facts below were read from this tree that day.
+
+## Project facts
+- Tests: prove -l t/*.t (462 passing on 2026-12-02). No live Azure writes in tests.
+- License: ISC header in AGENTS.md; t/license.t covers bin/, lib/, t/.
+- Docs: open apidocs/index.md then only the topic files needed. Humans: man/azcli.1 and the azcli-*.7 pages.
+- Writes: default GET. --rw or AZCLI_RW=1. Customer names and ids stay in gitignored *local* files.
+- Deferred list: future-todo.md
+
+## Captured
+- 20261202: README and man/azcli.1 still described a GET-only tool after vm power and rest landed in 9b9aee3. Those pages were corrected the same day. NSG page stays GET-only because NSG commands do not write.
+- API pins in code match apidocs: compute 2024-03-01, network NSG/NIC 2023-09-01, subscriptions 2020-01-01, activity log 2015-04-01, recovery vaults 2023-04-01, ASR 2025-01-01. Newer Compute stables exist (through 2026-04-01); nothing read here requires them yet.
+- vm wait reuses power_bucket, so transitional states satisfy online/offline. See future-todo.md.
