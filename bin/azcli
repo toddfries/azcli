@@ -28,6 +28,9 @@ use Azure::Subs;
 use Azure::Network::NSG;
 use Azure::Network::NIC;
 use Azure::Compute::VM;
+use Azure::Compute::RestorePoint;
+use Azure::Vmcli::Names;
+use Azure::Vmcli::State;
 use Azure::Diff::NSG;
 use Azure::Diff::VM;
 use Azure::Monitor::Activity;
@@ -97,6 +100,20 @@ sub default_sub {
     return Azure::Config::load()->{subscription_id};
 }
 
+# One parse path for every command: Getopt, defaults, required flags.
+# Dies into exit 2. --api-version is included unless no_api is set.
+sub opts {
+    my ($args, %o) = @_;
+    my $bag = eval { Azure::Opts::parse_cmd(args => $args, %o) };
+    if ($@) {
+        my $e = $@;
+        $e .= "\n" unless $e =~ /\n\z/;
+        warn $e;
+        exit 2;
+    }
+    return $bag;
+}
+
 sub cmd_help {
     my $wmode = Azure::Http::write_allowed() ? 'ON' : 'off';
     print <<"EOF";
@@ -109,7 +126,7 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli login [--mode auto|pkce|device|az|sp] [--no-browser]
   azcli logout
   azcli token                 # print access token (refresh if needed)
-  azcli subs                  # list subscriptions (JSON)
+  azcli subs [--api-version VER]
 
   azcli nsg list|get|compare  ...   (NSG inventory + DR compare)
   azcli nic list  [--sub ID] [--location REGION] [--rg NAME] [--format text|json]
@@ -119,8 +136,15 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli vm wait   [--sub ID] --rg NAME --name VM
                     [--power online|running|offline|deallocated]
                     [--timeout SECS] [--interval SECS]
+                    # online waits for running; offline waits for stopped or deallocated
   azcli --rw vm power [--sub ID] --rg NAME --name VM
-                    --action start|stop|deallocate|restart
+                    --action start|stop|deallocate|restart|shutdown
+                    [--timeout SECS] [--interval SECS]
+                    # shutdown = stop (powerOff) then deallocate; start brings it back
+  azcli --rw vm snapshot [--sub ID] --rg NAME --name VM
+                    [--collection NAME] [--timeout SECS] [--no-instant-access]
+
+  Per command: --api-version VER overrides that command's pinned API only.
 
   azcli activity list ...
   azcli asr status|vaults|items|jobs ...
@@ -192,6 +216,8 @@ sub cmd_token {
 }
 
 sub cmd_subs {
+    my $o = opts(\@_);
+    local $Azure::Subs::API = Azure::Opts::api_pin($Azure::Subs::API, $o->{'api-version'});
     my $list = Azure::Subs::list(token());
     out_json($list);
 }
@@ -205,20 +231,13 @@ sub cmd_nsg {
 }
 
 sub nsg_list {
-    my @args = @_;
-    my ($sub, $loc, $rg, $full);
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'      => \$sub,
-            'location=s' => \$loc,
-            'rg=s'       => \$rg,
-            'full'       => \$full,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s location=s rg=s full)],
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $loc, $rg, $full) = @{$o}{qw(sub location rg full)};
+    local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $o->{'api-version'});
 
     my $tok = token();
     my $list = $rg
@@ -245,66 +264,36 @@ sub nsg_list {
 }
 
 sub nsg_get {
-    my @args = @_;
-    my ($sub, $rg, $name);
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'  => \$sub,
-            'rg=s'   => \$rg,
-            'name=s' => \$name,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            { sub => $sub, rg => $rg, name => $name },
-            qw(sub rg name),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s name=s)],
+        need     => [qw(sub rg name)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $name) = @{$o}{qw(sub rg name)};
+    local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $o->{'api-version'});
     out_json(Azure::Network::NSG::get(token(), $sub, $rg, $name));
 }
 
 sub nsg_compare {
-    my @args = @_;
-    my ($sub, $left, $right, $include_default, $keep_desc);
-    my ($left_prefix, $right_prefix, $map_file, $summary);
-    my ($rule_mode, $format, $show_equal);
-    my @maps;
-    $rule_mode = 'name';
-    $format    = 'json';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'             => \$sub,
-            'left-location=s'   => \$left,
-            'right-location=s'  => \$right,
-            'left-prefix=s'     => \$left_prefix,
-            'right-prefix=s'    => \$right_prefix,
-            'map=s'             => \@maps,
-            'map-file=s'        => \$map_file,
-            'rule-mode=s'       => \$rule_mode,
-            'format=s'          => \$format,
-            'show-equal'        => \$show_equal,
-            'include-default'   => \$include_default,
-            'keep-desc'         => \$keep_desc,
-            'summary'           => \$summary,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            {
-                sub               => $sub,
-                'left-location'   => $left,
-                'right-location'  => $right,
-            },
-            qw(sub left-location right-location),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec => [qw(
+            sub=s left-location=s right-location=s left-prefix=s right-prefix=s
+            map=s@ map-file=s rule-mode=s format=s show-equal include-default
+            keep-desc summary
+        )],
+        init => { 'rule-mode' => 'name', format => 'json' },
+        need => [qw(sub left-location right-location)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $left, $right, $include_default, $keep_desc) = @{$o}{qw(
+        sub left-location right-location include-default keep-desc
+    )};
+    my ($left_prefix, $right_prefix, $map_file, $summary) = @{$o}{qw(
+        left-prefix right-prefix map-file summary
+    )};
+    my ($rule_mode, $format, $show_equal) = @{$o}{qw(rule-mode format show-equal)};
+    my @maps = @{ $o->{map} // [] };
+    local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $o->{'api-version'});
 
     $rule_mode = lc($rule_mode // 'name');
     $format    = lc($format // 'json');
@@ -441,8 +430,9 @@ sub cmd_vm {
     if ($subcmd eq 'compare') { return vm_compare(@_); }
     if ($subcmd eq 'nics')    { return vm_nics(@_); }
     if ($subcmd eq 'wait')    { return vm_wait(@_); }
-    if ($subcmd eq 'power')   { return vm_power(@_); }
-    die "usage: azcli vm list|get|status|compare|nics|wait|power ...\n";
+    if ($subcmd eq 'power')    { return vm_power(@_); }
+    if ($subcmd eq 'snapshot') { return vm_snapshot(@_); }
+    die "usage: azcli vm list|get|status|compare|nics|wait|power|snapshot ...\n";
 }
 
 sub _vm_slim {
@@ -492,21 +482,13 @@ sub _vm_slim {
 }
 
 sub vm_list {
-    my @args = @_;
-    my ($sub, $loc, $rg, $full, $status);
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'      => \$sub,
-            'location=s' => \$loc,
-            'rg=s'       => \$rg,
-            'full'       => \$full,
-            'status'     => \$status,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s location=s rg=s full status)],
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $loc, $rg, $full, $status) = @{$o}{qw(sub location rg full status)};
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
 
     my $tok = token();
     my $list = $rg
@@ -565,26 +547,13 @@ sub vm_list {
 }
 
 sub vm_get {
-    my @args = @_;
-    my ($sub, $rg, $name, $full, $status);
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'  => \$sub,
-            'rg=s'   => \$rg,
-            'name=s' => \$name,
-            'full'   => \$full,
-            'status' => \$status,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            { sub => $sub, rg => $rg, name => $name },
-            qw(sub rg name),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s name=s full status)],
+        need     => [qw(sub rg name)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $name, $full, $status) = @{$o}{qw(sub rg name full status)};
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
 
     my $tok = token();
     my $vm = $status
@@ -624,23 +593,14 @@ sub _vm_has_iv {
 }
 
 sub vm_status {
-    my @args = @_;
-    my ($sub, $loc, $rg, $power, $format);
-    $format = 'text';
-    $power  = 'all';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'       => \$sub,
-            'location=s'  => \$loc,
-            'rg=s'        => \$rg,
-            'power=s'     => \$power,
-            'format=s'    => \$format,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s location=s rg=s power=s format=s)],
+        init     => { format => 'text', power => 'all' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $loc, $rg, $power, $format) = @{$o}{qw(sub location rg power format)};
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
 
     $format = lc($format // 'text');
     unless ($format =~ /^(json|text|both)$/) {
@@ -673,42 +633,24 @@ sub vm_status {
 }
 
 sub vm_compare {
-    my @args = @_;
-    my ($sub, $left, $right, $left_prefix, $right_prefix, $map_file);
-    my ($format, $show_equal, $summary, $ignore_mac, $ignore_private_ip, $keep_tags);
-    my @maps;
-    $format = 'json';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'               => \$sub,
-            'left-location=s'     => \$left,
-            'right-location=s'    => \$right,
-            'left-prefix=s'       => \$left_prefix,
-            'right-prefix=s'      => \$right_prefix,
-            'map=s'               => \@maps,
-            'map-file=s'          => \$map_file,
-            'format=s'            => \$format,
-            'show-equal'          => \$show_equal,
-            'summary'             => \$summary,
-            'ignore-mac'          => \$ignore_mac,
-            'ignore-private-ip'   => \$ignore_private_ip,
-            'keep-tags'           => \$keep_tags,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            {
-                sub              => $sub,
-                'left-location'  => $left,
-                'right-location' => $right,
-            },
-            qw(sub left-location right-location),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec => [qw(
+            sub=s left-location=s right-location=s left-prefix=s right-prefix=s
+            map=s@ map-file=s format=s show-equal summary ignore-mac
+            ignore-private-ip keep-tags
+        )],
+        init => { format => 'json' },
+        need => [qw(sub left-location right-location)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $left, $right, $left_prefix, $right_prefix, $map_file) = @{$o}{qw(
+        sub left-location right-location left-prefix right-prefix map-file
+    )};
+    my ($format, $show_equal, $summary, $ignore_mac, $ignore_private_ip, $keep_tags) = @{$o}{qw(
+        format show-equal summary ignore-mac ignore-private-ip keep-tags
+    )};
+    my @maps = @{ $o->{map} // [] };
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
 
     $format = lc($format // 'json');
     unless ($format =~ /^(json|text|both)$/) {
@@ -832,36 +774,24 @@ sub cmd_activity {
 }
 
 sub activity_list {
-    my @args = @_;
-    my ($sub, $since, $until, $offset, $resource_type, $provider);
-    my ($rg, $resource_id, $caller, $status, $operation);
-    my ($format, $full, $summary);
-    # Defaults: all resource types, JSON output
-    $resource_type = 'all';
-    $format        = 'json';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'            => \$sub,
-            'since=s'          => \$since,
-            'until=s'          => \$until,
-            'offset=s'         => \$offset,
-            'resource-type=s'  => \$resource_type,
-            'provider=s'       => \$provider,
-            'rg=s'             => \$rg,
-            'resource-id=s'    => \$resource_id,
-            'caller=s'         => \$caller,
-            'status=s'         => \$status,
-            'operation=s'      => \$operation,
-            'format=s'         => \$format,
-            'full'             => \$full,
-            'summary'          => \$summary,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec => [qw(
+            sub=s since=s until=s offset=s resource-type=s provider=s rg=s
+            resource-id=s caller=s status=s operation=s format=s full summary
+        )],
+        init => { 'resource-type' => 'all', format => 'json' },
+        need => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $since, $until, $offset, $resource_type, $provider) = @{$o}{qw(
+        sub since until offset resource-type provider
+    )};
+    my ($rg, $resource_id, $caller, $status, $operation) = @{$o}{qw(
+        rg resource-id caller status operation
+    )};
+    my ($format, $full, $summary) = @{$o}{qw(format full summary)};
+    local $Azure::Monitor::Activity::API = Azure::Opts::api_pin(
+        $Azure::Monitor::Activity::API, $o->{'api-version'});
 
     # Explicit default if user passed empty somehow; treat missing as all
     $resource_type = 'all'
@@ -956,18 +886,14 @@ sub cmd_asr {
 }
 
 sub asr_vaults {
-    my @args = @_;
-    my ($sub, $rg);
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s' => \$sub,
-            'rg=s'  => \$rg,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s)],
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg) = @{$o}{qw(sub rg)};
+    local $Azure::Recovery::Vault::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Vault::API, $o->{'api-version'});
 
     my $tok = token();
     my $list = $rg
@@ -977,27 +903,21 @@ sub asr_vaults {
 }
 
 sub asr_status {
-    my @args = @_;
-    my ($sub, $rg, $vault, $format);
-    my ($all_items, $all_jobs, $show_active, $show_all_rp);
-    $format = 'text';    # watch-friendly default
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'               => \$sub,
-            'rg=s'                => \$rg,
-            'vault=s'             => \$vault,
-            'format=s'            => \$format,
-            'all-items'           => \$all_items,
-            'all-jobs'            => \$all_jobs,
-            'show-active-jobs'    => \$show_active,
-            'show-all-reprotect'  => \$show_all_rp,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec => [qw(
+            sub=s rg=s vault=s format=s all-items all-jobs show-active-jobs
+            show-all-reprotect
+        )],
+        init => { format => 'text' },
+        need => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $vault, $format) = @{$o}{qw(sub rg vault format)};
+    my ($all_items, $all_jobs, $show_active, $show_all_rp) = @{$o}{qw(
+        all-items all-jobs show-active-jobs show-all-reprotect
+    )};
+    local $Azure::Recovery::Replication::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Replication::API, $o->{'api-version'});
 
     $format = lc($format // 'text');
     unless ($format =~ /^(json|text|both)$/) {
@@ -1055,22 +975,15 @@ sub asr_status {
 }
 
 sub asr_items {
-    my @args = @_;
-    my ($sub, $rg, $vault, $attention, $format);
-    $format = 'json';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'       => \$sub,
-            'rg=s'        => \$rg,
-            'vault=s'     => \$vault,
-            'attention'   => \$attention,
-            'format=s'    => \$format,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s vault=s attention format=s)],
+        init     => { format => 'json' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $vault, $attention, $format) = @{$o}{qw(sub rg vault attention format)};
+    local $Azure::Recovery::Replication::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Replication::API, $o->{'api-version'});
     $format = lc($format // 'json');
 
     my $tok = token();
@@ -1104,23 +1017,17 @@ sub asr_items {
 }
 
 sub asr_jobs {
-    my @args = @_;
-    my ($sub, $rg, $vault, $active, $reprotect, $format);
-    $format = 'json';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'       => \$sub,
-            'rg=s'        => \$rg,
-            'vault=s'     => \$vault,
-            'active'      => \$active,
-            'reprotect'   => \$reprotect,
-            'format=s'    => \$format,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s vault=s active reprotect format=s)],
+        init     => { format => 'json' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $vault, $active, $reprotect, $format) = @{$o}{qw(
+        sub rg vault active reprotect format
+    )};
+    local $Azure::Recovery::Replication::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Replication::API, $o->{'api-version'});
     $format = lc($format // 'json');
 
     my $tok = token();
@@ -1154,32 +1061,24 @@ sub asr_jobs {
 }
 
 sub asr_wait {
-    my @args = @_;
-    my ($sub, $rg, $vault, $name, $state, $timeout, $interval, $no_synced);
-    $timeout  = 7200;
-    $interval = 30;
+    my $o = opts(\@_,
+        spec => [qw(
+            sub=s rg=s vault=s name=s friendly=s state=s timeout=i interval=i
+            no-synced
+        )],
+        init => { timeout => 7200, interval => 30 },
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $vault, $state, $timeout, $interval, $no_synced) = @{$o}{qw(
+        sub rg vault state timeout interval no-synced
+    )};
+    my $name = Azure::Opts::or_default($o->{name}, $o->{friendly});
     eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'       => \$sub,
-            'rg=s'        => \$rg,
-            'vault=s'     => \$vault,
-            'name=s'      => \$name,
-            'friendly=s'  => \$name,
-            'state=s'     => \$state,
-            'timeout=i'   => \$timeout,
-            'interval=i'  => \$interval,
-            'no-synced'   => \$no_synced,
-        );
+        Azure::Opts::require_params({ sub => $sub, name => $name }, qw(sub name));
         1;
     } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            { sub => $sub, name => $name },
-            qw(sub name),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    local $Azure::Recovery::Replication::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Replication::API, $o->{'api-version'});
 
     my $tok = token();
     print STDERR "waiting for ASR item name=$name"
@@ -1213,21 +1112,14 @@ sub cmd_nic {
 }
 
 sub nic_list {
-    my @args = @_;
-    my ($sub, $loc, $rg, $format);
-    $format = 'json';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'      => \$sub,
-            'location=s' => \$loc,
-            'rg=s'       => \$rg,
-            'format=s'   => \$format,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval { Azure::Opts::require_params({ sub => $sub }, 'sub'); 1 }
-        or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s location=s rg=s format=s)],
+        init     => { format => 'json' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $loc, $rg, $format) = @{$o}{qw(sub location rg format)};
+    local $Azure::Network::NIC::API = Azure::Opts::api_pin($Azure::Network::NIC::API, $o->{'api-version'});
     $format = lc($format // 'json');
 
     my $tok = token();
@@ -1245,27 +1137,14 @@ sub nic_list {
 }
 
 sub nic_get {
-    my @args = @_;
-    my ($sub, $rg, $name, $full, $format);
-    $format = 'json';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'    => \$sub,
-            'rg=s'     => \$rg,
-            'name=s'   => \$name,
-            'full'     => \$full,
-            'format=s' => \$format,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            { sub => $sub, rg => $rg, name => $name },
-            qw(sub rg name),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s name=s full format=s)],
+        init     => { format => 'json' },
+        need     => [qw(sub rg name)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $name, $full, $format) = @{$o}{qw(sub rg name full format)};
+    local $Azure::Network::NIC::API = Azure::Opts::api_pin($Azure::Network::NIC::API, $o->{'api-version'});
     $format = lc($format // 'json');
 
     my $nic = Azure::Network::NIC::get(token(), $sub, $rg, $name);
@@ -1286,26 +1165,14 @@ sub nic_get {
 # ---------------------------------------------------------------------------
 
 sub vm_nics {
-    my @args = @_;
-    my ($sub, $rg, $name, $format);
-    $format = 'json';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'    => \$sub,
-            'rg=s'     => \$rg,
-            'name=s'   => \$name,
-            'format=s' => \$format,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            { sub => $sub, rg => $rg, name => $name },
-            qw(sub rg name),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s name=s format=s)],
+        init     => { format => 'json' },
+        need     => [qw(sub rg name)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $name, $format) = @{$o}{qw(sub rg name format)};
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
     $format = lc($format // 'json');
 
     my $tok = token();
@@ -1335,32 +1202,18 @@ sub vm_nics {
 }
 
 sub vm_wait {
-    my @args = @_;
-    my ($sub, $rg, $name, $power, $timeout, $interval);
-    $power    = 'online';
-    $timeout  = 1800;
-    $interval = 15;
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'       => \$sub,
-            'rg=s'        => \$rg,
-            'name=s'      => \$name,
-            'power=s'     => \$power,
-            'timeout=i'   => \$timeout,
-            'interval=i'  => \$interval,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            { sub => $sub, rg => $rg, name => $name },
-            qw(sub rg name),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec => [qw(sub=s rg=s name=s power=s timeout=i interval=i)],
+        init => { power => 'online', timeout => 1800, interval => 15 },
+        need => [qw(sub rg name)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $name, $power, $timeout, $interval) = @{$o}{qw(
+        sub rg name power timeout interval
+    )};
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
 
-    print STDERR "waiting for vm=$name power=$power timeout=${timeout}s\n";
+    print STDERR "waiting for vm=$name power=$power timeout=${timeout}s (settled state)\n";
     my ($row, $err) = Azure::Compute::VM::wait_power(token(), $sub,
         rg => $rg, name => $name, power => $power,
         timeout => $timeout, interval => $interval,
@@ -1373,28 +1226,38 @@ sub vm_wait {
 }
 
 sub vm_power {
-    my @args = @_;
-    my ($sub, $rg, $name, $action);
-    eval {
-        Azure::Opts::get_options(\@args,
-            'sub=s'     => \$sub,
-            'rg=s'      => \$rg,
-            'name=s'    => \$name,
-            'action=s'  => \$action,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
-    $sub = Azure::Opts::or_default($sub, default_sub());
-    eval {
-        Azure::Opts::require_params(
-            { sub => $sub, rg => $rg, name => $name, action => $action },
-            qw(sub rg name action),
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec => [qw(sub=s rg=s name=s action=s timeout=i interval=i)],
+        init => { timeout => 1800, interval => 15 },
+        need => [qw(sub rg name action)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $name, $action, $timeout, $interval) = @{$o}{qw(
+        sub rg name action timeout interval
+    )};
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $o->{'api-version'});
 
     unless (Azure::Http::write_allowed()) {
         die "vm power requires writes: use  azcli --rw vm power ...\n";
+    }
+    if (lc($action) eq 'shutdown') {
+        print STDERR "shutdown vm=$name: powerOff until stopped, then deallocate until deallocated (timeout=${timeout}s)\n";
+        my $res = eval {
+            Azure::Compute::VM::shutdown_vm(token(), $sub, $rg, $name,
+                timeout => $timeout, interval => $interval);
+        };
+        if ($@) {
+            warn "vm power shutdown failed: $@";
+            exit 1;
+        }
+        out_json({
+            ok     => \1,
+            action => 'shutdown',
+            vm     => $name,
+            rg     => $rg,
+            result => $res,
+        });
+        return;
     }
     my $res = eval {
         Azure::Compute::VM::power_action(token(), $sub, $rg, $name, $action);
@@ -1413,21 +1276,150 @@ sub vm_power {
 }
 
 # ---------------------------------------------------------------------------
+# VM restore point (coordinated disk snapshot)
+# ---------------------------------------------------------------------------
+
+sub vm_snapshot {
+    my $o = opts(\@_,
+        spec => [qw(sub=s rg=s name=s collection=s timeout=i interval=i no-instant-access)],
+        init => { timeout => 3600, interval => 15 },
+        need => [qw(sub rg name)],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $rg, $name, $timeout, $interval) = @{$o}{qw(sub rg name timeout interval)};
+    local $Azure::Compute::RestorePoint::API = Azure::Opts::api_pin(
+        $Azure::Compute::RestorePoint::API, $o->{'api-version'});
+
+    unless (Azure::Http::write_allowed()) {
+        die "vm snapshot requires writes: use  azcli --rw vm snapshot ...\n";
+    }
+
+    my $tok = token();
+    my $vm = eval { Azure::Compute::VM::get($tok, $sub, $rg, $name) };
+    if ($@) {
+        warn "vm snapshot failed: $@";
+        exit 1;
+    }
+    my $collection = Azure::Opts::or_default(
+        $o->{collection},
+        Azure::Vmcli::Names::default_collection($vm->{name}),
+    );
+    my $instant = $o->{'no-instant-access'} ? 0 : 1;
+
+    Azure::Vmcli::State::ensure_dir();
+    my $counters = Azure::Vmcli::State::read_counters();
+    my $local_next = Azure::Vmcli::State::next_for($counters, $collection);
+    my $remote;
+    my $listed = 0;
+    my $denied = Azure::Vmcli::State::list_denied($sub) ? 1 : 0;
+    if (!$denied) {
+        my $names = eval {
+            Azure::Compute::RestorePoint::list_point_names($tok, $sub, $rg, $collection);
+        };
+        if ($@) {
+            my $class = Azure::Compute::RestorePoint::list_failure_class($@);
+            if ($class && $class eq 'denied') {
+                Azure::Vmcli::State::remember_denied($sub, 403, "$@");
+                $denied = 1;
+                warn "restore point list returned 403; recorded in "
+                    . Azure::Vmcli::State::dir()
+                    . " so later runs use the local counter for this subscription\n";
+            } elsif ($class && $class eq 'missing') {
+                $remote = [];
+                $listed = 1;
+            } else {
+                warn "vm snapshot list failed: $@";
+                exit 1;
+            }
+        } else {
+            $remote = $names;
+            $listed = 1;
+        }
+    }
+
+    my $idx = Azure::Vmcli::Names::next_index(
+        local_next   => $local_next,
+        remote_names => $listed ? $remote : undef,
+    );
+    my $rp_name = Azure::Vmcli::Names::point_name($idx);
+    print STDERR "snapshot vm=$name collection=$collection name=$rp_name"
+        . " api=$Azure::Compute::RestorePoint::API\n";
+
+    my $col = eval {
+        Azure::Compute::RestorePoint::ensure_collection(
+            $tok, $sub, $rg, $collection, $vm,
+            instant_access => $instant,
+            timeout => $timeout, interval => $interval,
+        );
+    };
+    if ($@) {
+        warn "vm snapshot collection failed: $@";
+        exit 1;
+    }
+
+    my $put;
+    my $tries = 0;
+    while ($tries < 5) {
+        $put = eval {
+            Azure::Compute::RestorePoint::put_point($tok, $sub, $rg, $collection, $rp_name);
+        };
+        last unless $@;
+        my $st = Azure::Http::failure_status($@);
+        if (defined $st && $st == 409) {
+            $tries++;
+            $idx++;
+            $rp_name = Azure::Vmcli::Names::point_name($idx);
+            warn "restore point name in use; trying $rp_name\n";
+            next;
+        }
+        warn "vm snapshot create failed: $@";
+        exit 1;
+    }
+    if ($@ || !$put) {
+        warn "vm snapshot create failed: too many name conflicts\n";
+        exit 1;
+    }
+
+    # Reserve the index before the copy poll so a later run does not reuse it.
+    Azure::Vmcli::State::set_next($counters, $collection, $idx + 1);
+    Azure::Vmcli::State::write_counters($counters);
+
+    my $rp = eval {
+        Azure::Compute::RestorePoint::wait_point(
+            $tok, $sub, $rg, $collection, $rp_name,
+            timeout => $timeout, interval => $interval,
+        );
+    };
+    if ($@) {
+        warn "vm snapshot wait failed: $@";
+        exit 1;
+    }
+    out_json({
+        ok            => \1,
+        vm            => $name,
+        rg            => $rg,
+        collection    => $collection,
+        name          => $rp_name,
+        apiVersion    => $Azure::Compute::RestorePoint::API,
+        listedRemote  => $listed ? \1 : \0,
+        listDenied    => $denied ? \1 : \0,
+        stateDir      => Azure::Vmcli::State::dir(),
+        restorePoint  => $rp,
+        collectionResource => $col,
+    });
+}
+
+# ---------------------------------------------------------------------------
 # Generic ARM REST (GET free; mutate needs --rw)
 # ---------------------------------------------------------------------------
 
 sub cmd_rest {
-    my @args = @_;
-    my ($method, $url, $body);
-    $method = 'GET';
-    eval {
-        Azure::Opts::get_options(\@args,
-            'method=s' => \$method,
-            'url=s'    => \$url,
-            'body=s'   => \$body,
-        );
-        1;
-    } or do { warn "$@\n"; exit 2; };
+    my $o = opts(\@_,
+        spec   => [qw(method=s url=s body=s)],
+        init   => { method => 'GET' },
+        no_api => 1,
+    );
+    my ($method, $url, $body) = @{$o}{qw(method url body)};
     die "rest requires --url\n" unless defined $url && length $url;
     $method = uc($method // 'GET');
 

@@ -421,6 +421,22 @@ sub power_matches {
     return 0;
 }
 
+# vm wait predicate. Status tables keep power_matches / power_bucket,
+# which treat starting as online and stopping|deallocating as offline.
+# Wait demands a settled state: running, or stopped|deallocated.
+# An exact power code (starting, deallocating, ...) still matches itself.
+sub power_reached {
+    my ($row, $want) = @_;
+    $want = lc($want // '');
+    return 1 if $want eq '' || $want eq 'all';
+    my $power = lc($row->{power} // '');
+    return 1 if $want eq $power;
+    return 1 if $want =~ /^(online|up|on)$/ && $power eq 'running';
+    return 1 if $want =~ /^(offline|down|off)$/
+        && $power =~ /^(stopped|deallocated)$/;
+    return 0;
+}
+
 # Power actions (require Azure::Http write enabled).
 # $action: start | stop | powerOff | deallocate | restart
 sub power_action {
@@ -469,7 +485,7 @@ sub wait_power {
                 properties => { instanceView => $iv },
             };
             $last = slim_status_row($vm, slim_runtime($iv));
-            if (power_matches($last, $want)) {
+            if (power_reached($last, $want)) {
                 return ($last, undef);
             }
         }
@@ -479,6 +495,76 @@ sub wait_power {
         }
         sleep $interval;
     }
+}
+
+# stop (powerOff, stays allocated) then deallocate (releases compute).
+# Settled states skip the step that is already done.
+# Already deallocated is a no-op; bring it back with power action start.
+sub shutdown_vm {
+    my ($token, $sub, $rg, $name, %opt) = @_;
+    croak "subscription required" unless $sub;
+    croak "resource group required" unless $rg;
+    croak "name required" unless $name;
+    my $timeout = $opt{timeout} // 1800;
+    my $interval = $opt{interval} // 15;
+    $timeout = 1800 if $timeout <= 0;
+    my $deadline = time + $timeout;
+
+    my $row = _status_row($token, $sub, $rg, $name);
+    my $power = lc($row->{power} // '');
+    if ($power eq 'deallocated') {
+        return { already => 'deallocated', status => $row };
+    }
+
+    my $stop;
+    if ($power ne 'stopped' && $power ne 'deallocating') {
+        if ($power ne 'stopping') {
+            $stop = power_action($token, $sub, $rg, $name, 'stop');
+        }
+        my $left = $deadline - time;
+        $left = 1 if $left < 1;
+        my $err;
+        ($row, $err) = wait_power($token, $sub,
+            rg => $rg, name => $name, power => 'stopped',
+            timeout => $left, interval => $interval);
+        croak $err if $err;
+    }
+
+    if (lc($row->{power} // '') eq 'deallocating') {
+        my $left = $deadline - time;
+        $left = 1 if $left < 1;
+        my $err;
+        ($row, $err) = wait_power($token, $sub,
+            rg => $rg, name => $name, power => 'deallocated',
+            timeout => $left, interval => $interval);
+        croak $err if $err;
+        return { already => 'deallocating', status => $row, stop => $stop };
+    }
+
+    my $deal = power_action($token, $sub, $rg, $name, 'deallocate');
+    my $left = $deadline - time;
+    $left = 1 if $left < 1;
+    my $err;
+    ($row, $err) = wait_power($token, $sub,
+        rg => $rg, name => $name, power => 'deallocated',
+        timeout => $left, interval => $interval);
+    croak $err if $err;
+    return {
+        stop       => $stop,
+        deallocate => $deal,
+        status     => $row,
+    };
+}
+
+sub _status_row {
+    my ($token, $sub, $rg, $name) = @_;
+    my $iv = instance_view($token, $sub, $rg, $name);
+    my $vm = {
+        name => $name,
+        id => "/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Compute/virtualMachines/$name",
+        properties => { instanceView => $iv },
+    };
+    return slim_status_row($vm, slim_runtime($iv));
 }
 
 # NICs attached to VM (from inventory profile + NIC index), slim with MAC.

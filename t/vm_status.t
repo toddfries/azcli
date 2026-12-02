@@ -131,6 +131,19 @@ sub iv {
     ok(Azure::Compute::VM::power_matches($off, 'offline'), 'offline');
     ok(Azure::Compute::VM::power_matches($off, 'down'), 'down alias');
     ok(!Azure::Compute::VM::power_matches($on, 'offline'), 'online not offline');
+    my $starting = { power => 'starting', powerBucket => 'online' };
+    my $stopping = { power => 'stopping', powerBucket => 'offline' };
+    my $deallocating = { power => 'deallocating', powerBucket => 'offline' };
+    ok(Azure::Compute::VM::power_matches($starting, 'online'), 'status bucket starting is online');
+    ok(Azure::Compute::VM::power_matches($stopping, 'offline'), 'status bucket stopping is offline');
+    ok(!Azure::Compute::VM::power_reached($starting, 'online'), 'wait online ignores starting');
+    ok(Azure::Compute::VM::power_reached($on, 'online'), 'wait online is running');
+    ok(!Azure::Compute::VM::power_reached($stopping, 'offline'), 'wait offline ignores stopping');
+    ok(!Azure::Compute::VM::power_reached($deallocating, 'offline'), 'wait offline ignores deallocating');
+    ok(Azure::Compute::VM::power_reached($off, 'offline'), 'wait offline accepts deallocated');
+    ok(Azure::Compute::VM::power_reached({ power => 'stopped' }, 'offline'), 'wait offline accepts stopped');
+    ok(Azure::Compute::VM::power_reached($starting, 'starting'), 'exact transitional still matches');
+    ok(!Azure::Compute::VM::power_reached($off, 'stopped'), 'deallocated is not stopped');
 }
 
 # --- text table ---

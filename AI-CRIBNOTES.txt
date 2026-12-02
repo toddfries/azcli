@@ -11,4 +11,4 @@ sourced 20261202. agent-core index last 2026-10-29. Facts below were read from t
 ## Captured
 - 20261202: README and man/azcli.1 still described a GET-only tool after vm power and rest landed in 9b9aee3. Those pages were corrected the same day. NSG page stays GET-only because NSG commands do not write.
 - API pins in code match apidocs: compute 2024-03-01, network NSG/NIC 2023-09-01, subscriptions 2020-01-01, activity log 2015-04-01, recovery vaults 2023-04-01, ASR 2025-01-01. Newer Compute stables exist (through 2026-04-01); nothing read here requires them yet.
-- vm wait reuses power_bucket, so transitional states satisfy online/offline. See future-todo.md.
+- 20261202 later: vm wait uses power_reached (running, or stopped|deallocated). Status buckets unchanged. vm power --action shutdown is powerOff then deallocate; start allocates and boots. --api-version overrides only that command's package $API. Retry-After HTTP-dates go through HTTP::Date::str2time; wait is at least 1s and at most 30s. vm snapshot writes restore points named vmcli-helloworldN, counters in ~/.local/vmcli, and a 403 on list is remembered per subscription.

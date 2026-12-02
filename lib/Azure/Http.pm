@@ -19,6 +19,7 @@ use LWP::UserAgent;
 use HTTP::Request;
 use JSON qw(decode_json encode_json);
 use Carp qw(croak);
+use HTTP::Date ();
 
 our $VERSION = '0.1';
 
@@ -93,8 +94,7 @@ sub request {
         $tries++;
         my $res = ua()->request($req);
         if ($res->code == 429 || $res->code == 503) {
-            my $wait = $res->header('Retry-After') // (2 ** $tries);
-            $wait = 30 if $wait > 30;
+            my $wait = retry_wait_seconds($res->header('Retry-After'), $tries, time);
             last if $tries > 5;
             sleep $wait;
             next;
@@ -119,6 +119,41 @@ sub request {
         return _decode_body($res);
     }
     croak "HTTP $method $url: too many retries";
+}
+
+# Seconds to sleep before another try.
+# Retry-After is either delta-seconds or an HTTP-date (RFC 9110).
+# A date must not be numified (that becomes 0 and tight-loops).
+# Floor is 1s so a 0 or a past date still backs off. Cap is 30s.
+# Missing or unparseable header uses 2**$tries, then the same floor and cap.
+sub retry_wait_seconds {
+    my ($header, $tries, $now) = @_;
+    $tries = 1 if !defined $tries || $tries < 1;
+    $now = time unless defined $now;
+    my $wait;
+    if (!defined $header || $header !~ /\S/) {
+        $wait = 2 ** $tries;
+    } elsif ($header =~ /^\s*(\d+(?:\.\d+)?)\s*\z/) {
+        $wait = $1 + 0;
+    } else {
+        my $when = HTTP::Date::str2time($header);
+        if (defined $when) {
+            $wait = $when - $now;
+        } else {
+            $wait = 2 ** $tries;
+        }
+    }
+    $wait = 1 if $wait < 1;
+    $wait = 30 if $wait > 30;
+    return $wait;
+}
+
+# Status code from an Azure::Http croak string, or undef.
+sub failure_status {
+    my ($err) = @_;
+    return undef unless defined $err;
+    return $1 + 0 if $err =~ /failed:\s+(\d{3})\b/;
+    return undef;
 }
 
 sub _decode_body {

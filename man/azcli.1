@@ -103,7 +103,13 @@
 .Cm vm power
 .Fl -rg Ar name
 .Fl -name Ar vm
-.Fl -action Ar start|stop|deallocate|restart
+.Fl -action Ar start|stop|deallocate|restart|shutdown
+.Nm
+.Op Fl -rw
+.Cm vm snapshot
+.Fl -rg Ar name
+.Fl -name Ar vm
+.Op Fl -collection Ar name
 .Nm
 .Cm rest
 .Op Fl -method Ar GET|PUT|POST|PATCH|DELETE
@@ -119,10 +125,14 @@ Default mode is GET-only.
 .Pq or Ev AZCLI_RW=1
 enables PUT, POST, PATCH, and DELETE.
 Without it,
-.Cm vm power
+.Cm vm power ,
+.Cm vm snapshot ,
 and any non-GET
 .Cm rest
 call are refused before the request is sent.
+.Fl -api-version Ar ver
+overrides the pinned API version for that command only.
+Other resources touched by the same command stay on their own pin.
 Primary use: list and compare Network Security Groups
 .Pq NSGs
 and virtual machines
@@ -258,36 +268,98 @@ entirely to use
 .Ss vm nics
 Lists NICs attached to one VM, including MAC and private IPs.
 .Ss vm wait
-Polls instance view until
-.Fl -power
-matches, or the timeout expires.
+Polls instance view until the power state has settled, or the timeout expires.
 .Ar online
-includes
-.Ar starting ;
+waits for
+.Ar running .
+.Ar starting
+does not count.
 .Ar offline
-includes
+waits for
+.Ar stopped
+or
+.Ar deallocated .
 .Ar stopping
 and
-.Ar deallocating .
-Pass
+.Ar deallocating
+do not count.
+An exact code such as
 .Ar running
 or
 .Ar deallocated
-when the terminal state matters.
+waits for that code.
+Status listings still group
+.Ar starting
+with online and the transitional stop states with offline.
 .Ss vm power
-POST start, powerOff, deallocate, or restart.
+POST start, powerOff, deallocate, restart, or the
+.Ar shutdown
+sequence.
 Requires
 .Fl -rw .
 .Ar stop
-maps to powerOff
-.Pq VM stopped, compute still allocated .
+maps to powerOff:
+the guest is stopped and compute stays allocated, so the VM is still billed.
 .Ar deallocate
-releases compute.
-The command returns when ARM accepts the POST
-.Pq often HTTP 202 ;
-it does not wait.
-Follow with
-.Cm vm wait .
+releases compute and billing for the VM stops.
+.Ar shutdown
+is stop followed by deallocate.
+It posts powerOff and waits until the state is
+.Ar stopped
+.Pq not merely stopping ,
+then posts deallocate and waits until the state is
+.Ar deallocated .
+A VM that is already stopped skips powerOff.
+A VM that is already deallocated is left alone.
+.Ar start ,
+.Ar stop ,
+.Ar deallocate ,
+and
+.Ar restart
+return when ARM accepts the POST
+.Pq often HTTP 202 .
+.Ar shutdown
+waits for the deallocated state
+.Pq Fl -timeout ,
+default 1800 seconds, covers the whole sequence .
+Bring a deallocated VM back with:
+.Bd -literal -offset indent
+azcli --rw vm power --rg RG --name VM --action start
+.Ed
+.Pp
+.Ar start
+allocates compute and powers the guest on.
+There is no separate allocate action.
+.Ss vm snapshot
+Creates a VM restore point, which copies the VM's disks together.
+Requires
+.Fl -rw .
+The restore point name is
+.Li vmcli-helloworld0 ,
+then
+.Li vmcli-helloworld1 ,
+and so on, counted per collection.
+The default collection name is
+.Li vmcli-
+plus the VM name.
+.Fl -collection
+picks another name.
+Counters live in
+.Pa ~/.local/vmcli/counters.json
+as a list of collection name and next index.
+Before choosing a name the command lists restore points in that collection.
+A 403 is stored in
+.Pa ~/.local/vmcli/list-restore-points.json
+for that subscription, and later runs skip the list and use the local counter.
+Delete that file to try listing again.
+The copy is polled until each disk reports completion.
+Default API version is 2025-04-01
+.Pq Fl -api-version
+overrides it for this command only .
+Instant access on the collection defaults to on;
+.Fl -no-instant-access
+turns it off.
+Restore points are billed until deleted.
 .Ss nic list
 Lists network interfaces in the subscription or one resource group.
 .Ss nic get

@@ -75,6 +75,35 @@ use Azure::Opts;
     is(Azure::Opts::or_default('x', 'def'), 'x', 'set kept');
 }
 
+# parse_cmd adds --api-version and applies defaults
+{
+    my @a = qw(--location eastus --api-version 2025-04-01);
+    my $o = Azure::Opts::parse_cmd(
+        args => \@a,
+        spec => [qw(sub=s location=s full)],
+        defaults => { sub => 'from-conf' },
+    );
+    is($o->{sub}, 'from-conf', 'default sub');
+    is($o->{location}, 'eastus', 'location');
+    is($o->{'api-version'}, '2025-04-01', 'per-command api version');
+    ok(!defined $o->{full}, 'flag absent');
+    is(Azure::Opts::api_pin('2024-03-01', $o->{'api-version'}), '2025-04-01', 'pin override');
+    is(Azure::Opts::api_pin('2024-03-01', undef), '2024-03-01', 'pin default');
+    is(Azure::Opts::api_pin('2024-03-01', ''), '2024-03-01', 'empty pin ignored');
+}
+
+{
+    my @a = qw(--map a=b --map c=d --full);
+    my $o = Azure::Opts::parse_cmd(
+        args => \@a,
+        spec => [qw(map=s@ full)],
+        no_api => 1,
+    );
+    is_deeply($o->{map}, ['a=b', 'c=d'], 'repeatable map');
+    ok($o->{full}, 'boolean flag');
+    ok(!exists $o->{'api-version'}, 'no_api omits api-version');
+}
+
 # require_params
 {
     eval {

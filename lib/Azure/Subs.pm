@@ -17,9 +17,11 @@ use strict;
 use warnings;
 use Azure::Http;
 
+our $API = '2020-01-01';
+
 sub list {
     my ($token) = @_;
-    my $url = 'https://management.azure.com/subscriptions?api-version=2020-01-01';
+    my $url = "https://management.azure.com/subscriptions?api-version=$API";
     return Azure::Http::get_all_pages($url, $token);
 }
 

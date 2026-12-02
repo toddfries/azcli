@@ -41,6 +41,9 @@ sub run_cli {
     like($out, qr/activity list/, 'help mentions activity list');
     like($out, qr/asr status/, 'help mentions asr status');
     like($out, qr/asr-mac-drill/, 'help mentions drill script');
+    like($out, qr/shutdown/, 'help mentions shutdown');
+    like($out, qr/vm snapshot/, 'help mentions vm snapshot');
+    like($out, qr/api-version/, 'help mentions per-command api version');
 }
 
 {
@@ -101,6 +104,12 @@ sub run_cli {
     my ($rc, $out) = run_cli('vm', 'power', '--action', 'start');
     isnt($rc, 0, 'vm power without --rw fails');
     like($out, qr/--rw|required|write/i, 'vm power hints write or required');
+}
+
+{
+    my ($rc, $out) = run_cli('vm', 'snapshot', '--rg', 'rg1', '--name', 'vm1');
+    isnt($rc, 0, 'vm snapshot without --rw fails');
+    like($out, qr/--rw|required|write/i, 'vm snapshot hints write or required');
 }
 
 {

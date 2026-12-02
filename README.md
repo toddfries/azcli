@@ -17,7 +17,9 @@ ISC-style terms: see `LICENSE`. The same copyright and permission notice must ap
 ./bin/azcli login          # auto: az → device → pkce
 ./bin/azcli subs
 ./bin/azcli vm status
-./bin/azcli --rw vm power --rg RG --name VM --action deallocate
+./bin/azcli --rw vm power --rg RG --name VM --action shutdown   # stop, then deallocate
+./bin/azcli --rw vm power --rg RG --name VM --action start      # allocate and boot
+./bin/azcli --rw vm snapshot --rg RG --name VM                  # restore point vmcli-helloworldN
 prove -l t/*.t             # regression suite
 
 # two-region NSG compare (example names/prefixes — use your own)

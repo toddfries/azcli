@@ -8,6 +8,12 @@ deallocate: POST .../virtualMachines/{name}/deallocate?api-version={ver}  # comp
 restart: POST .../virtualMachines/{name}/restart?api-version={ver}
 # azcli --action map (Azure::Compute::VM::power_action)
 start→start  stop|poweroff|power_off→powerOff  deallocate→deallocate  restart|reboot→restart
+shutdown: powerOff, wait PowerState/stopped, deallocate, wait PowerState/deallocated
+  already stopped: skip powerOff; already deallocated: no-op
+  bring back: --action start (allocates compute and boots; no separate allocate)
+# vm wait (power_reached) vs status buckets (power_matches)
+wait online→running only; wait offline→stopped|deallocated only
+status online still includes starting; status offline still includes stopping|deallocating
 # gate
 non-GET dies unless azcli --rw|--read-write or AZCLI_RW=1 (Azure::Http)
 # poll

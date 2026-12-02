@@ -105,4 +105,56 @@ sub require_params {
     die "$msg\n";
 }
 
+# Parse a command's options into a hash.
+# spec: 'name=s', 'timeout=i', 'map=s@' (repeatable), or a boolean flag 'full'.
+# init: values used when the flag is omitted (Getopt overwrites when present).
+# defaults: or_default() after parse (empty string falls through).
+# need: require_params names.
+# no_api: do not accept --api-version (login-style commands, raw rest URL).
+# Otherwise --api-version is always accepted and returned under key api-version.
+sub parse_cmd {
+    my (%o) = @_;
+    my $args = $o{args};
+    die "args arrayref required\n" unless ref $args eq 'ARRAY';
+    my $init = $o{init} // {};
+    my @spec = @{ $o{spec} // [] };
+    my $has_api = grep { /\Aapi-version(?:=|\z)/ } @spec;
+    push @spec, 'api-version=s' if !$o{no_api} && !$has_api;
+
+    my %bag;
+    my @g;
+    for my $s (@spec) {
+        my ($name, $kind) = $s =~ /^([^=]+)(?:=(.*))?\z/;
+        die "bad option spec '$s'\n" unless defined $name && length $name;
+        if (($kind // '') eq 's@') {
+            $bag{$name} = [];
+            push @g, "$name=s" => $bag{$name};
+        } elsif (($kind // '') eq 's' || ($kind // '') eq 'i') {
+            $bag{$name} = $init->{$name} if exists $init->{$name};
+            push @g, $s => \$bag{$name};
+        } else {
+            $bag{$name} = $init->{$name} if exists $init->{$name};
+            push @g, $name => \$bag{$name};
+        }
+    }
+    get_options($args, @g);
+    if (my $defs = $o{defaults}) {
+        for my $k (keys %$defs) {
+            $bag{$k} = or_default($bag{$k}, $defs->{$k});
+        }
+    }
+    if (my $need = $o{need}) {
+        require_params(\%bag, @$need);
+    }
+    return \%bag;
+}
+
+# Per-command API pin. Empty override keeps the module default so one
+# command can move versions without retuning every other command.
+sub api_pin {
+    my ($current, $override) = @_;
+    return $current unless defined $override && length $override;
+    return $override;
+}
+
 1;
