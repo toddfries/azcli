@@ -77,22 +77,39 @@ sub restore_point_body {
 }
 
 # True when every disk copy has finished. provisioningState alone is not enough.
+# instanceView carries completionPercent while a copy is running.
+# 2025-04-01 omits instanceView after success and names each diskRestorePoint
+# under sourceMetadata.storageProfile instead.
 sub point_ready {
     my ($rp) = @_;
     return 0 unless ref $rp eq 'HASH';
     my $ps = lc($rp->{properties}{provisioningState} // '');
     return 0 if $ps ne 'succeeded';
     my $iv = $rp->{properties}{instanceView};
-    return 0 unless ref $iv eq 'HASH';
-    my $disks = $iv->{diskRestorePoints};
-    return 0 unless ref $disks eq 'ARRAY' && @$disks;
-    for my $d (@$disks) {
-        next unless ref $d eq 'HASH';
-        my $pct = $d->{completionPercent};
-        if (!defined $pct && ref $d->{replicationStatus} eq 'HASH') {
-            $pct = $d->{replicationStatus}{completionPercent};
+    if (ref $iv eq 'HASH') {
+        my $disks = $iv->{diskRestorePoints};
+        return 0 unless ref $disks eq 'ARRAY' && @$disks;
+        for my $d (@$disks) {
+            next unless ref $d eq 'HASH';
+            my $pct = $d->{completionPercent};
+            if (!defined $pct && ref $d->{replicationStatus} eq 'HASH') {
+                $pct = $d->{replicationStatus}{completionPercent};
+            }
+            return 0 unless defined $pct && $pct >= 100;
         }
-        return 0 unless defined $pct && $pct >= 100;
+        return 1;
+    }
+    my $sp = $rp->{properties}{sourceMetadata};
+    $sp = $sp->{storageProfile} if ref $sp eq 'HASH';
+    return 0 unless ref $sp eq 'HASH';
+    my $os = $sp->{osDisk};
+    return 0 unless ref $os eq 'HASH'
+        && ref $os->{diskRestorePoint} eq 'HASH'
+        && length($os->{diskRestorePoint}{id} // '');
+    for my $d (@{ $sp->{dataDisks} // [] }) {
+        return 0 unless ref $d eq 'HASH'
+            && ref $d->{diskRestorePoint} eq 'HASH'
+            && length($d->{diskRestorePoint}{id} // '');
     }
     return 1;
 }

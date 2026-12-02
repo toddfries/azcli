@@ -457,7 +457,8 @@ sub power_action {
     );
     my $op = $map{$action} // croak "invalid power action '$action' (start|stop|deallocate|restart)";
     my $url = "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Compute/virtualMachines/$name/$op?api-version=$API";
-    return Azure::Http::post_json($url, $token, undef);
+    # An empty POST is rejected with 411 unless it has a length. ARM accepts {}.
+    return Azure::Http::post_json($url, $token, {});
 }
 
 # Poll until power matches --power (or timeout). Read-only GETs.

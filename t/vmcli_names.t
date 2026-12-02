@@ -94,6 +94,28 @@ use Azure::Compute::RestorePoint;
             },
         },
     }), 'partial copy not ready');
+    ok(Azure::Compute::RestorePoint::point_ready({
+        properties => {
+            provisioningState => 'Succeeded',
+            sourceMetadata => {
+                storageProfile => {
+                    osDisk => { diskRestorePoint => { id => '/subscriptions/x/diskRestorePoints/os' } },
+                    dataDisks => [],
+                },
+            },
+        },
+    }), 'succeeded sourceMetadata disk id is ready');
+    ok(!Azure::Compute::RestorePoint::point_ready({
+        properties => {
+            provisioningState => 'Succeeded',
+            sourceMetadata => {
+                storageProfile => {
+                    osDisk => { name => 'os' },
+                    dataDisks => [ { name => 'data' } ],
+                },
+            },
+        },
+    }), 'sourceMetadata without disk restore point ids is not ready');
     is(Azure::Compute::RestorePoint::list_failure_class(
         "HTTP GET https://x failed: 403 Forbidden\nAuthorizationFailed"),
         'denied', '403 is denied');
