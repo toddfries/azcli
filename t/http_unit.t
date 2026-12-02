@@ -53,4 +53,20 @@ is(Azure::Http::ua(), Azure::Http::ua(), 'ua same object');
     ok(!defined Azure::Http::failure_status('no status'), 'non-http error');
 }
 
+# Absent async headers must stay undef. An empty list from header() used to
+# shift Location into the Azure-AsyncOperation value.
+{
+    use HTTP::Response;
+    my $bare = HTTP::Response->new(200, 'OK');
+    my $h = Azure::Http::_async_headers($bare);
+    is($h->{'Azure-AsyncOperation'}, undef, 'missing async header stays undef');
+    is($h->{Location}, undef, 'missing location stays undef');
+    is($h->{'Retry-After'}, undef, 'missing retry stays undef');
+    my $loc = HTTP::Response->new(202, 'Accepted');
+    $loc->header(Location => 'https://example.test/op');
+    my $one = Azure::Http::_async_headers($loc);
+    is($one->{Location}, 'https://example.test/op', 'location kept under its own name');
+    is($one->{'Azure-AsyncOperation'}, undef, 'async name is not the word Location');
+}
+
 done_testing();

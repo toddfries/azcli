@@ -77,6 +77,22 @@ sub _assert_method_allowed {
         . "Default mode is GET-only; see AGENTS.md.";
 }
 
+# header() is list-context aware. An absent header returns an empty list,
+# which shifts the following pair when the result is placed in a hash.
+sub _async_headers {
+    my ($res) = @_;
+    my %hdr = (
+        'Azure-AsyncOperation' => scalar $res->header('Azure-AsyncOperation'),
+        'Location'             => scalar $res->header('Location'),
+        'Retry-After'          => scalar $res->header('Retry-After'),
+    );
+    for my $extra (qw(x-ms-copy-status x-ms-copy-id x-ms-request-id)) {
+        my $v = scalar $res->header($extra);
+        $hdr{$extra} = $v if defined $v && length $v;
+    }
+    return \%hdr;
+}
+
 sub request {
     my (%arg) = @_;
     my $method  = uc($arg{method} // 'GET');
@@ -107,7 +123,7 @@ sub request {
         $tries++;
         my $res = ua()->request($req);
         if ($res->code == 429 || $res->code == 503) {
-            my $wait = retry_wait_seconds($res->header('Retry-After'), $tries, time);
+            my $wait = retry_wait_seconds(scalar $res->header('Retry-After'), $tries, time);
             last if $tries > 5;
             sleep $wait;
             next;
@@ -119,18 +135,10 @@ sub request {
             croak "HTTP $method $url failed: $err\n$c";
         }
         if ($raw_response || $raw_body) {
-            my %hdr = (
-                'Azure-AsyncOperation' => $res->header('Azure-AsyncOperation'),
-                'Location'             => $res->header('Location'),
-                'Retry-After'          => $res->header('Retry-After'),
-            );
-            for my $extra (qw(x-ms-copy-status x-ms-copy-id x-ms-request-id)) {
-                my $v = $res->header($extra);
-                $hdr{$extra} = $v if defined $v && length $v;
-            }
+            my $hdr = _async_headers($res);
             return {
                 status => $res->code,
-                headers => \%hdr,
+                headers => $hdr,
                 body => $raw_body ? undef : _decode_body($res),
                 content => $res->content,
             };

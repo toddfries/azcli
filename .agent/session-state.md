@@ -33,3 +33,4 @@ cost total uses the ARM resources list. cost compare uses Cost Management query.
 ## 2026-12-02 vnet list
 vnet list and public-ip list passed the access token as the subscription.
 The subs are plain functions. _pkg_call passes the token in the first argument.
+Absent LRO headers are read in scalar context so Location stays Location.
