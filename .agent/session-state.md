@@ -21,3 +21,7 @@ No priced backfill was started. The cutoff was 15:45 CST and the clock was alrea
 azcli no longer calls the az program. Login is device, then PKCE, or sp.
 --mode az is rejected. An expired cache saved with mode az must be replaced by azcli login.
 scripts/asr-mac-drill.sh is gone; it only drove az.
+
+## 2026-12-02 vm restorepoint
+The VM restore-point command is `azcli vm restorepoint`. Disk snapshots stay `snapshot create`.
+`vm snapshot` still dispatches and warns on stderr. Documented pages show only the new name.

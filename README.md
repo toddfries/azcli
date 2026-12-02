@@ -21,13 +21,13 @@ ISC-style terms: see `LICENSE`. The same copyright and permission notice must ap
 ./bin/azcli vm status
 ./bin/azcli --rw vm power --rg RG --name VM --action shutdown   # stop, then deallocate
 ./bin/azcli --rw vm power --rg RG --name VM --action start      # allocate and boot
-./bin/azcli --rw vm snapshot --rg RG --name VM                  # restore point vmcli-helloworldN
+./bin/azcli --rw vm restorepoint --rg RG --name VM               # restore point vmcli-helloworldN
 ./bin/azcli resource list --type Microsoft.Compute/virtualMachines
 prove -l t/*.t             # regression suite
 
 # Debian VM, then stop, deallocate, restore point, and a disk snapshot.
 # vm create always boots the guest. shutdown is powerOff then deallocate.
-# vm snapshot is a restore point. snapshot create is one disk snapshot.
+# vm restorepoint copies every disk on the VM. snapshot create copies one disk.
 ./bin/azcli --rw group create --name RG --location eastus
 ./bin/azcli --rw vnet create --rg RG --name VNET --location eastus --prefix 10.0.0.0/16
 ./bin/azcli --rw subnet create --rg RG --vnet VNET --name SUBNET --prefix 10.0.0.0/24
@@ -39,7 +39,7 @@ prove -l t/*.t             # regression suite
 ./bin/azcli --rw vm create --rg RG --name VM --location eastus --nic NIC \
   --ssh-key-file ~/.ssh/id_ed25519.pub
 ./bin/azcli --rw vm power --rg RG --name VM --action shutdown
-./bin/azcli --rw vm snapshot --rg RG --name VM
+./bin/azcli --rw vm restorepoint --rg RG --name VM
 ./bin/azcli vm disks --rg RG --name VM
 ./bin/azcli --rw snapshot create --rg RG --name SNAP --location eastus --disk DISK_ID
 

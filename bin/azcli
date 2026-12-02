@@ -167,7 +167,7 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli nsg list|get|compare|create|delete
   azcli nsg rule list|add|remove --rg RG --nsg NSG
   azcli nic list|get|create|delete
-  azcli vm list|get|status|compare|nics|disks|wait|power|snapshot|create ...
+  azcli vm list|get|status|compare|nics|disks|wait|power|restorepoint|create ...
   azcli vm nics   [--sub ID] --rg NAME --name VM [--format text|json]
   azcli vm wait   [--sub ID] --rg NAME --name VM
                     [--power online|running|offline|deallocated]
@@ -177,14 +177,14 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
                     --action start|stop|deallocate|restart|shutdown
                     [--timeout SECS] [--interval SECS]
                     # shutdown = stop (powerOff) then deallocate; start brings it back
-  azcli --rw vm snapshot [--sub ID] --rg NAME --name VM
+  azcli --rw vm restorepoint [--sub ID] --rg NAME --name VM
                     [--collection NAME] [--timeout SECS] [--no-instant-access]
 
   azcli group list|get|create|delete
   azcli resource list [--rg NAME] [--type TYPE|PREFIX] [--location LOC]
   azcli disk list|get|create|delete|grant-access|revoke-access|upload|download
   azcli snapshot list|get|create|delete|download
-                    # disk snapshot (Microsoft.Compute/snapshots), not vm snapshot
+                    # disk snapshot (Microsoft.Compute/snapshots), not vm restorepoint
   azcli vnet list|get|create|delete
   azcli subnet list|get|create|delete --vnet VNET
   azcli public-ip list|get|create|delete
@@ -524,10 +524,14 @@ sub cmd_vm {
     if ($subcmd eq 'nics')    { return vm_nics(@_); }
     if ($subcmd eq 'wait')    { return vm_wait(@_); }
     if ($subcmd eq 'power')    { return vm_power(@_); }
-    if ($subcmd eq 'snapshot') { return vm_snapshot(@_); }
+    if ($subcmd eq 'restorepoint') { return vm_snapshot(@_); }
+    if ($subcmd eq 'snapshot') {
+        warn "vm snapshot is now vm restorepoint\n";
+        return vm_snapshot(@_);
+    }
     if ($subcmd eq 'create')   { return Azure::Cli::Plane::vm_create(@_); }
     if ($subcmd eq 'disks')    { return Azure::Cli::Plane::vm_disks(@_); }
-    die "usage: azcli vm list|get|status|compare|nics|disks|wait|power|snapshot|create ...\n";
+    die "usage: azcli vm list|get|status|compare|nics|disks|wait|power|restorepoint|create ...\n";
 }
 
 sub _vm_slim {
@@ -1406,13 +1410,13 @@ sub vm_snapshot {
         return;
     }
     unless (Azure::Http::write_allowed()) {
-        die "vm snapshot requires writes: use  azcli --rw vm snapshot ...\n";
+        die "vm restorepoint requires writes: use  azcli --rw vm restorepoint ...\n";
     }
 
     my $tok = token();
     my $vm = eval { Azure::Compute::VM::get($tok, $sub, $rg, $name) };
     if ($@) {
-        warn "vm snapshot failed: $@";
+        warn "vm restorepoint failed: $@";
         exit 1;
     }
     my $collection = Azure::Opts::or_default(
@@ -1443,7 +1447,7 @@ sub vm_snapshot {
                 $remote = [];
                 $listed = 1;
             } else {
-                warn "vm snapshot list failed: $@";
+                warn "vm restorepoint list failed: $@";
                 exit 1;
             }
         } else {
@@ -1457,7 +1461,7 @@ sub vm_snapshot {
         remote_names => $listed ? $remote : undef,
     );
     my $rp_name = Azure::Vmcli::Names::point_name($idx);
-    print STDERR "snapshot vm=$name collection=$collection name=$rp_name"
+    print STDERR "restorepoint vm=$name collection=$collection name=$rp_name"
         . " api=$Azure::Compute::RestorePoint::API\n";
 
     my $col = eval {
@@ -1468,7 +1472,7 @@ sub vm_snapshot {
         );
     };
     if ($@) {
-        warn "vm snapshot collection failed: $@";
+        warn "vm restorepoint collection failed: $@";
         exit 1;
     }
 
@@ -1487,11 +1491,11 @@ sub vm_snapshot {
             warn "restore point name in use; trying $rp_name\n";
             next;
         }
-        warn "vm snapshot create failed: $@";
+        warn "vm restorepoint create failed: $@";
         exit 1;
     }
     if ($@ || !$put) {
-        warn "vm snapshot create failed: too many name conflicts\n";
+        warn "vm restorepoint create failed: too many name conflicts\n";
         exit 1;
     }
 
@@ -1506,7 +1510,7 @@ sub vm_snapshot {
         );
     };
     if ($@) {
-        warn "vm snapshot wait failed: $@";
+        warn "vm restorepoint wait failed: $@";
         exit 1;
     }
     out_json({

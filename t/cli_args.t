@@ -45,12 +45,13 @@ sub run_cli {
     like($out, qr/auto\|pkce\|device\|sp/, 'help login modes');
     unlike($out, qr/device\|az\|sp/, 'help does not offer mode az');
     like($out, qr/shutdown/, 'help mentions shutdown');
-    like($out, qr/vm snapshot/, 'help mentions vm snapshot');
+    like($out, qr/vm restorepoint/, 'help mentions vm restorepoint');
+    unlike($out, qr/vm snapshot/, 'help does not advertise vm snapshot');
     like($out, qr/api-version/, 'help mentions per-command api version');
     like($out, qr/location list/, 'help mentions location list');
     like($out, qr/disk list/, 'help mentions disk list');
     like($out, qr/snapshot list/, 'help mentions disk snapshot');
-    like($out, qr/vm list\|get\|status\|compare\|nics\|disks\|wait\|power\|snapshot\|create/, 'help mentions vm create');
+    like($out, qr/vm list\|get\|status\|compare\|nics\|disks\|wait\|power\|restorepoint\|create/, 'help mentions vm create');
     like($out, qr/resource list/, 'help mentions resource list');
     like($out, qr/nsg rule/, 'help mentions nsg rules');
     like($out, qr/subnet list/, 'help mentions subnet');
@@ -134,9 +135,17 @@ sub run_cli {
 }
 
 {
+    my ($rc, $out) = run_cli('vm', 'restorepoint', '--rg', 'rg1', '--name', 'vm1');
+    isnt($rc, 0, 'vm restorepoint without --rw fails');
+    like($out, qr/--rw|required|write/i, 'vm restorepoint hints write or required');
+    unlike($out, qr/vm snapshot is now/, 'new name does not print the alias hint');
+}
+
+{
     my ($rc, $out) = run_cli('vm', 'snapshot', '--rg', 'rg1', '--name', 'vm1');
-    isnt($rc, 0, 'vm snapshot without --rw fails');
-    like($out, qr/--rw|required|write/i, 'vm snapshot hints write or required');
+    isnt($rc, 0, 'vm snapshot alias without --rw fails');
+    like($out, qr/vm snapshot is now vm restorepoint/, 'old name points at restorepoint');
+    like($out, qr/--rw|required|write/i, 'alias still hits the write gate');
 }
 
 {
@@ -275,6 +284,25 @@ sub run_cli {
     like($out, qr/"section":"vm-power"/, 'power section');
     like($out, qr/"effect":"decrease"/, 'shutdown decreases compute');
     unlike($out, qr/requires writes|write blocked/, 'power dry-run skipped the write');
+}
+
+{
+    my ($rc, $out) = run_cli('--dry-run', 'vm', 'restorepoint',
+        '--sub', '00000000-0000-0000-0000-000000000000',
+        '--rg', 'rg1', '--name', 'vm1');
+    is($rc, 0, 'dry-run vm restorepoint does not need --rw');
+    like($out, qr/"section":"restore-point"/, 'restore point section id');
+    unlike($out, qr/vm snapshot is now/, 'dry-run of the new name is quiet');
+    unlike($out, qr/requires writes|write blocked/, 'restorepoint dry-run skipped the write');
+}
+
+{
+    my ($rc, $out) = run_cli('--dry-run', 'vm', 'snapshot',
+        '--sub', '00000000-0000-0000-0000-000000000000',
+        '--rg', 'rg1', '--name', 'vm1');
+    is($rc, 0, 'vm snapshot alias still dry-runs');
+    like($out, qr/vm snapshot is now vm restorepoint/, 'alias names the new command');
+    like($out, qr/"section":"restore-point"/, 'alias uses the same cost section');
 }
 
 {

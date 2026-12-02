@@ -110,7 +110,7 @@
 .Fl -action Ar start|stop|deallocate|restart|shutdown
 .Nm
 .Op Fl -rw
-.Cm vm snapshot
+.Cm vm restorepoint
 .Fl -rg Ar name
 .Fl -name Ar vm
 .Op Fl -collection Ar name
@@ -143,7 +143,7 @@ enables PUT, POST, PATCH, and DELETE.
 Without it,
 creates, deletes, NSG rule changes, disk transfers, blob writes,
 .Cm vm power ,
-.Cm vm snapshot ,
+.Cm vm restorepoint ,
 and any non-GET
 .Cm rest
 call are refused before the request is sent.
@@ -365,7 +365,7 @@ azcli --rw vm power --rg RG --name VM --action start
 .Ar start
 allocates compute and powers the guest on.
 There is no separate allocate action.
-.Ss vm snapshot
+.Ss vm restorepoint
 Creates a VM restore point, which copies the VM's disks together.
 Requires
 .Fl -rw .
@@ -430,7 +430,7 @@ azcli --rw public-ip create --rg RG --name PIP --location eastus
 azcli --rw nic create --rg RG --name NIC --location eastus --vnet VNET --subnet SUBNET --nsg NSG --public-ip PIP
 azcli --rw vm create --rg RG --name VM --location eastus --nic NIC --ssh-key-file ~/.ssh/id_ed25519.pub
 azcli --rw vm power --rg RG --name VM --action shutdown
-azcli --rw vm snapshot --rg RG --name VM
+azcli --rw vm restorepoint --rg RG --name VM
 azcli vm disks --rg RG --name VM
 azcli --rw snapshot create --rg RG --name SNAP --location eastus --disk DISK_ID
 .Ed
@@ -453,7 +453,7 @@ or a password of 12 to 123 characters
 .Pq Fl -password
 or
 .Ev AZCLI_VM_PASSWORD .
-.Cm vm snapshot
+.Cm vm restorepoint
 writes a restore point
 .Pq every disk on the VM, together .
 .Cm snapshot create

@@ -103,7 +103,7 @@ my @CATALOG = (
       types => ['Microsoft.Compute/snapshots'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
       note => 'Disk snapshot storage is billed on used size. No rate table yet.' },
-    { id => 'restore-point', rate => 'missing', changes => 'vm snapshot',
+    { id => 'restore-point', rate => 'missing', changes => 'vm restorepoint',
       types => ['Microsoft.Compute/restorePointCollections'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
       note => 'A restore point stores disk copies. No rate table yet.' },

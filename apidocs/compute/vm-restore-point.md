@@ -16,7 +16,7 @@ counter: ~/.local/vmcli/counters.json  list of {collection, next}
 list 403: ~/.local/vmcli/list-restore-points.json subscriptions.{sub} ; later runs skip list
 404 on list: collection missing, remote names empty, then PUT collection
 # azcli
-azcli --rw vm snapshot --rg --name [--collection] [--timeout] [--no-instant-access] [--api-version]
+azcli --rw vm restorepoint --rg --name [--collection] [--timeout] [--no-instant-access] [--api-version]
 # rbac
 restorePointCollections/write + restorePoints/write + read VM, or Contributor
 src: https://learn.microsoft.com/en-us/azure/virtual-machines/create-restore-points
