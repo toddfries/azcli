@@ -16,6 +16,7 @@ package Azure::Network::NIC;
 use strict;
 use warnings;
 use Azure::Http;
+use Azure::Arm;
 use Carp qw(croak);
 
 our $API = '2023-09-01';
@@ -168,6 +169,49 @@ sub format_text {
         rows   => \@rows,
     );
     return join("\n", @out) . "\n";
+}
+
+sub create_body {
+    my (%o) = @_;
+    croak "location required" unless defined $o{location} && length $o{location};
+    croak "subnet_id required" unless defined $o{subnet_id} && length $o{subnet_id};
+    my $ip_props = {
+        subnet => { id => $o{subnet_id} },
+        privateIPAllocationMethod => $o{private_alloc} // 'Dynamic',
+        primary => \1,
+    };
+    $ip_props->{publicIPAddress} = { id => $o{public_ip_id} }
+        if defined $o{public_ip_id} && length $o{public_ip_id};
+    my $props = {
+        ipConfigurations => [ {
+            name => 'ipconfig1',
+            properties => $ip_props,
+        } ],
+    };
+    $props->{networkSecurityGroup} = { id => $o{nsg_id} }
+        if defined $o{nsg_id} && length $o{nsg_id};
+    return { location => $o{location}, properties => $props };
+}
+
+sub put {
+    my ($token, $sub, $rg, $name, $body, %opt) = @_;
+    croak "subscription required" unless $sub;
+    croak "resource group required" unless $rg;
+    croak "name required" unless $name;
+    my $url = "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/networkInterfaces/$name?api-version=$API";
+    my $resp = Azure::Http::put_json($url, $token, $body);
+    return Azure::Arm::wait_lro($resp, $token, follow => $url, timeout => $opt{timeout}, interval => $opt{interval});
+}
+
+sub remove {
+    my ($token, $sub, $rg, $name, %opt) = @_;
+    croak "subscription required" unless $sub;
+    croak "resource group required" unless $rg;
+    croak "name required" unless $name;
+    my $url = "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Network/networkInterfaces/$name?api-version=$API";
+    my $resp = Azure::Http::delete_json($url, $token);
+    my $body = Azure::Arm::wait_lro($resp, $token, timeout => $opt{timeout}, interval => $opt{interval});
+    return $body // { status => 'Succeeded' };
 }
 
 1;

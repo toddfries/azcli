@@ -352,6 +352,109 @@ sub get_access_token {
     croak "No valid token. Run: azcli login\n" . ($e // '');
 }
 
+our $STORAGE_SCOPE = 'https://storage.azure.com/user_impersonation offline_access';
+
+# A second audience. The ARM access_token is left alone.
+# The refresh token from login can mint a storage token when the app
+# has that delegated permission and the user has consented.
+# mode=az (no refresh token) asks `az account get-access-token`.
+# mode=sp uses client credentials and https://storage.azure.com/.default.
+sub get_scoped_token {
+    my (%opt) = @_;
+    my $scope = $opt{scope} // croak "scope required";
+    my $cfg = $opt{config} // Azure::Config::load();
+    my $cache = load_cache($cfg->{token_path}) || {};
+    my $slot = $cache->{scopes}{$scope};
+    if ($slot && _still_valid($slot)) {
+        return $slot->{access_token};
+    }
+
+    if ($cache->{refresh_token}) {
+        my $ua = _ua();
+        my $res = $ua->post(_token_url($cfg->{tenant_id}), {
+            grant_type    => 'refresh_token',
+            client_id     => $cfg->{client_id},
+            refresh_token => $cache->{refresh_token},
+            scope         => $scope,
+        });
+        if ($res->is_success) {
+            my $data = decode_json($res->decoded_content);
+            $cache->{scopes}{$scope} = {
+                access_token => $data->{access_token},
+                expires_at   => time() + ($data->{expires_in} // 3600),
+                scope        => $data->{scope} // $scope,
+            };
+            $cache->{refresh_token} = $data->{refresh_token} if $data->{refresh_token};
+            save_cache($cfg->{token_path}, $cache);
+            return $data->{access_token};
+        }
+        my $err = $res->decoded_content // '';
+        $err = substr($err, 0, 400) if length($err) > 400;
+        $opt{_refresh_error} = "storage token refresh failed: " . $res->status_line . "\n$err";
+    }
+
+    if (($cache->{mode} // '') eq 'az' || !$cache->{refresh_token}) {
+        my $resource = $scope;
+        $resource =~ s{/user_impersonation\b.*}{};
+        $resource =~ s{/\.default\b.*}{};
+        if ($resource =~ m{\Ahttps://[A-Za-z0-9.-]+\z}) {
+            my $az = `command -v az 2>/dev/null`;
+            chomp $az;
+            if ($az) {
+                my $json = `az account get-access-token --resource '$resource' -o json 2>/dev/null`;
+                if ($? == 0 && $json) {
+                    my $data = eval { decode_json($json) };
+                    if ($data && $data->{accessToken}) {
+                        $cache->{scopes}{$scope} = {
+                            access_token => $data->{accessToken},
+                            expires_at   => time() + 3000,
+                            scope        => $scope,
+                        };
+                        save_cache($cfg->{token_path}, $cache) if $cfg->{token_path};
+                        return $data->{accessToken};
+                    }
+                }
+            }
+        }
+    }
+
+    if ($ENV{AZCLI_CLIENT_SECRET}) {
+        my $sp_scope = $scope;
+        if ($sp_scope =~ m{\A(https://[A-Za-z0-9.-]+)/}) {
+            $sp_scope = "$1/.default";
+        }
+        my $ua = _ua();
+        my $res = $ua->post(_token_url($cfg->{tenant_id}), {
+            grant_type    => 'client_credentials',
+            client_id     => $cfg->{client_id},
+            client_secret => $ENV{AZCLI_CLIENT_SECRET},
+            scope         => $sp_scope,
+        });
+        if ($res->is_success) {
+            my $data = decode_json($res->decoded_content);
+            $cache->{scopes}{$scope} = {
+                access_token => $data->{access_token},
+                expires_at   => time() + ($data->{expires_in} // 3600),
+                scope        => $sp_scope,
+            };
+            save_cache($cfg->{token_path}, $cache);
+            return $data->{access_token};
+        }
+        my $err = $res->decoded_content // '';
+        $err = substr($err, 0, 400) if length($err) > 400;
+        croak "storage client-credentials failed: " . $res->status_line . "\n$err";
+    }
+
+    if ($opt{_refresh_error}) {
+        croak $opt{_refresh_error}
+            . "\nThe app registration needs delegated $scope, "
+            . "and the user needs a blob data role. "
+            . "Or pass --account-key / AZCLI_STORAGE_KEY, or --sas.\n";
+    }
+    croak "No storage token. Run azcli login (the refresh token is reused for $scope), "
+        . "or pass --account-key / AZCLI_STORAGE_KEY, or --sas.\n";
+}
+
 sub login {
     my (%opt) = @_;
     my $cfg = $opt{config} // Azure::Config::load();

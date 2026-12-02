@@ -45,6 +45,13 @@ sub run_cli {
     like($out, qr/vm snapshot/, 'help mentions vm snapshot');
     like($out, qr/api-version/, 'help mentions per-command api version');
     like($out, qr/location list/, 'help mentions location list');
+    like($out, qr/disk list/, 'help mentions disk list');
+    like($out, qr/snapshot list/, 'help mentions disk snapshot');
+    like($out, qr/vm list\|get\|status\|compare\|nics\|disks\|wait\|power\|snapshot\|create/, 'help mentions vm create');
+    like($out, qr/resource list/, 'help mentions resource list');
+    like($out, qr/nsg rule/, 'help mentions nsg rules');
+    like($out, qr/subnet list/, 'help mentions subnet');
+    like($out, qr/storage blob/, 'help mentions blob storage');
 }
 
 {
@@ -141,6 +148,42 @@ sub run_cli {
     my ($rc, $out) = run_cli('nic');
     isnt($rc, 0, 'nic without subcmd fails');
     like($out, qr/usage: azcli nic/, 'nic usage');
+}
+
+{
+    my ($rc, $out) = run_cli('disk');
+    isnt($rc, 0, 'disk without subcmd fails');
+    like($out, qr/usage: azcli disk/, 'disk usage');
+}
+
+{
+    my ($rc, $out) = run_cli('disk', 'create', '--rg', 'rg1', '--name', 'd1', '--location', 'eastus', '--size-gb', '32');
+    isnt($rc, 0, 'disk create without --rw fails');
+    like($out, qr/--rw|required|write/i, 'disk create hints write or required');
+}
+
+{
+    my ($rc, $out) = run_cli('vm', 'create');
+    isnt($rc, 0, 'vm create missing args fails');
+    like($out, qr/required/, 'vm create required');
+}
+
+{
+    my ($rc, $out) = run_cli('nsg', 'rule');
+    isnt($rc, 0, 'nsg rule without verb fails');
+    like($out, qr/usage: azcli nsg rule/, 'nsg rule usage');
+}
+
+{
+    my ($rc, $out) = run_cli('storage');
+    isnt($rc, 0, 'storage without area fails');
+    like($out, qr/usage: azcli storage/, 'storage usage');
+}
+
+{
+    my ($rc, $out) = run_cli('snapshot', 'create', '--rg', 'rg1', '--name', 's1', '--location', 'eastus', '--disk', 'd1');
+    isnt($rc, 0, 'snapshot create without --rw fails');
+    like($out, qr/--rw|required|write/i, 'snapshot create hints write or required');
 }
 
 done_testing();

@@ -74,6 +74,8 @@ sub request {
     my $body    = $arg{body};    # hashref → JSON, or raw string
     my $headers = $arg{headers} // {};
     my $raw_response = $arg{raw_response} ? 1 : 0;
+    my $raw_body = $arg{raw_body} ? 1 : 0;
+    my %accept = map { $_ => 1 } @{ $arg{accept_status} // [] };
 
     _assert_method_allowed($method);
 
@@ -99,21 +101,27 @@ sub request {
             sleep $wait;
             next;
         }
-        unless ($res->is_success) {
+        unless ($res->is_success || $accept{$res->code}) {
             my $err = $res->status_line;
             my $c = $res->decoded_content // '';
             $c = substr($c, 0, 800) if length($c) > 800;
             croak "HTTP $method $url failed: $err\n$c";
         }
-        if ($raw_response) {
+        if ($raw_response || $raw_body) {
+            my %hdr = (
+                'Azure-AsyncOperation' => $res->header('Azure-AsyncOperation'),
+                'Location'             => $res->header('Location'),
+                'Retry-After'          => $res->header('Retry-After'),
+            );
+            for my $extra (qw(x-ms-copy-status x-ms-copy-id x-ms-request-id)) {
+                my $v = $res->header($extra);
+                $hdr{$extra} = $v if defined $v && length $v;
+            }
             return {
                 status => $res->code,
-                headers => {
-                    'Azure-AsyncOperation' => $res->header('Azure-AsyncOperation'),
-                    'Location'             => $res->header('Location'),
-                    'Retry-After'          => $res->header('Retry-After'),
-                },
-                body => _decode_body($res),
+                headers => \%hdr,
+                body => $raw_body ? undef : _decode_body($res),
+                content => $res->content,
             };
         }
         return _decode_body($res);

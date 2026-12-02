@@ -1,8 +1,8 @@
 # azcli
 
-Azure ARM tooling in Perl: OAuth login, subscription inventory, NSG and VM compare across two regions, NIC/MAC, activity log, and ASR status.
+Azure control-plane client in Perl. It signs in, lists what is in a subscription, and (with an explicit write flag) creates the pieces of a Linux VM: resource group, network, NIC, Debian VM, managed disk, disk snapshot, and restore point. NSG and VM compare across two regions, the activity log, and ASR status are still here.
 
-**GET by default.** Inventory, compare, status, wait, and activity log only GET. PUT, POST, PATCH, and DELETE require `azcli --rw` (or `--read-write`, or `AZCLI_RW=1`). The write path today is `vm power` and generic `rest`. OAuth is not Azure RBAC; writes still need Contributor or the specific action.
+**GET by default.** Inventory, compare, status, wait, and activity log only GET. PUT, POST, PATCH, and DELETE require `azcli --rw` (or `--read-write`, or `AZCLI_RW=1`). OAuth is not Azure RBAC; writes still need Contributor or the specific data action. The ARM token is not a blob token.
 
 ## License
 
@@ -20,7 +20,26 @@ ISC-style terms: see `LICENSE`. The same copyright and permission notice must ap
 ./bin/azcli --rw vm power --rg RG --name VM --action shutdown   # stop, then deallocate
 ./bin/azcli --rw vm power --rg RG --name VM --action start      # allocate and boot
 ./bin/azcli --rw vm snapshot --rg RG --name VM                  # restore point vmcli-helloworldN
+./bin/azcli resource list --type Microsoft.Compute/virtualMachines
 prove -l t/*.t             # regression suite
+
+# Debian VM, then stop, deallocate, restore point, and a disk snapshot.
+# vm create always boots the guest. shutdown is powerOff then deallocate.
+# vm snapshot is a restore point. snapshot create is one disk snapshot.
+./bin/azcli --rw group create --name RG --location eastus
+./bin/azcli --rw vnet create --rg RG --name VNET --location eastus --prefix 10.0.0.0/16
+./bin/azcli --rw subnet create --rg RG --vnet VNET --name SUBNET --prefix 10.0.0.0/24
+./bin/azcli --rw nsg create --rg RG --name NSG --location eastus
+./bin/azcli --rw nsg rule add --rg RG --nsg NSG --name ssh --priority 100 --dest-port 22
+./bin/azcli --rw public-ip create --rg RG --name PIP --location eastus
+./bin/azcli --rw nic create --rg RG --name NIC --location eastus \
+  --vnet VNET --subnet SUBNET --nsg NSG --public-ip PIP
+./bin/azcli --rw vm create --rg RG --name VM --location eastus --nic NIC \
+  --ssh-key-file ~/.ssh/id_ed25519.pub
+./bin/azcli --rw vm power --rg RG --name VM --action shutdown
+./bin/azcli --rw vm snapshot --rg RG --name VM
+./bin/azcli vm disks --rg RG --name VM
+./bin/azcli --rw snapshot create --rg RG --name SNAP --location eastus --disk DISK_ID
 
 # two-region NSG compare (example names/prefixes — use your own)
 ./bin/azcli nsg list --location eastus
@@ -68,8 +87,8 @@ mandoc -a man/azcli-setup.7
 
 | Path | Role |
 |------|------|
-| `bin/azcli` | CLI (`login`, `subs`, `nsg`, `nic`, `vm`, `activity`, `asr`, `rest`) |
-| `lib/Azure/*` | Auth, HTTP, Subs, NSG, NIC, VM, Activity, ASR, Diff, Opts |
+| `bin/azcli` | CLI. Control plane: `group`, `resource`, `disk`, `snapshot`, `vnet`, `subnet`, `public-ip`, `network`, `storage`, plus `nsg`, `nic`, `vm`. Also `login`, `subs`, `activity`, `asr`, `rest`. |
+| `lib/Azure/*` | Auth, HTTP, ARM helpers, resources, compute, network, storage, DR diff |
 | `conf/` | Non-secret templates + example pair maps |
 | `apidocs/` | compressed ARM facts |
 | `man/` | mandoc pages |

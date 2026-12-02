@@ -3,7 +3,7 @@
 .Os
 .Sh NAME
 .Nm azcli
-.Nd Azure Resource Manager helper (NSG and VM DR compare)
+.Nd Azure control-plane client
 .Sh SYNOPSIS
 .Nm
 .Op Fl -rw
@@ -129,6 +129,7 @@ Default mode is GET-only.
 .Pq or Ev AZCLI_RW=1
 enables PUT, POST, PATCH, and DELETE.
 Without it,
+creates, deletes, NSG rule changes, disk transfers, blob writes,
 .Cm vm power ,
 .Cm vm snapshot ,
 and any non-GET
@@ -137,11 +138,13 @@ call are refused before the request is sent.
 .Fl -api-version Ar ver
 overrides the pinned API version for that command only.
 Other resources touched by the same command stay on their own pin.
-Primary use: list and compare Network Security Groups
-.Pq NSGs
-and virtual machines
-.Pq with NIC MAC, private IP, size, disks
-in the same subscription across two regions for disaster recovery checks.
+The goal is the Azure control plane for the signed-in subscription:
+resource groups, inventory, managed disks, disk snapshots, the pieces of a
+Linux VM, network read and subnet allocation, NSG rules, disk image
+transfer, and blob storage.
+Disaster-recovery compare of NSGs and VMs in two regions of one
+subscription remains.
+Resource Graph is not implemented.
 .Cm activity list
 reads the subscription Activity Log
 .Pq control-plane journal: start/stop/deallocate and other management ops
@@ -401,6 +404,130 @@ and return status plus
 and
 .Li Retry-After
 when ARM sends them.
+.Ss control plane
+These commands are the path that creates a Debian VM, stops it, and
+copies its disks.
+Creating a VM always provisions and boots the guest.
+There is no create-and-leave-powered-off request.
+.Bd -literal -offset indent
+azcli --rw group create --name RG --location eastus
+azcli --rw vnet create --rg RG --name VNET --location eastus --prefix 10.0.0.0/16
+azcli --rw subnet create --rg RG --vnet VNET --name SUBNET --prefix 10.0.0.0/24
+azcli --rw nsg create --rg RG --name NSG --location eastus
+azcli --rw nsg rule add --rg RG --nsg NSG --name ssh --priority 100 --dest-port 22
+azcli --rw public-ip create --rg RG --name PIP --location eastus
+azcli --rw nic create --rg RG --name NIC --location eastus --vnet VNET --subnet SUBNET --nsg NSG --public-ip PIP
+azcli --rw vm create --rg RG --name VM --location eastus --nic NIC --ssh-key-file ~/.ssh/id_ed25519.pub
+azcli --rw vm power --rg RG --name VM --action shutdown
+azcli --rw vm snapshot --rg RG --name VM
+azcli vm disks --rg RG --name VM
+azcli --rw snapshot create --rg RG --name SNAP --location eastus --disk DISK_ID
+.Ed
+.Pp
+.Cm vm create
+defaults to image
+.Li Debian:debian-12:12-gen2:latest ,
+size
+.Li Standard_B1s ,
+admin user
+.Li debian ,
+and an OS disk that is kept if the VM is later deleted
+.Pq Fl -os-disk-delete Ar Delete
+to remove it with the VM .
+Pass
+.Fl -ssh-key-file
+or
+.Fl -ssh-key ,
+or a password of 12 to 123 characters
+.Pq Fl -password
+or
+.Ev AZCLI_VM_PASSWORD .
+.Cm vm snapshot
+writes a restore point
+.Pq every disk on the VM, together .
+.Cm snapshot create
+writes one
+.Li Microsoft.Compute/snapshots
+object from a disk id.
+.Cm vm disks
+prints that id.
+.Pp
+.Cm resource list
+pages
+.Pa /subscriptions/{id}/resources
+.Pq API 2021-04-01 .
+.Fl -type
+is an exact type such as
+.Li Microsoft.Compute/disks
+or a namespace such as
+.Li Microsoft.Network .
+.Cm network list
+with no
+.Fl -kind
+is that inventory limited to
+.Li Microsoft.Network .
+.Fl -kind
+reads one type:
+.Ar vnet ,
+.Ar public-ip ,
+.Ar route-table ,
+.Ar lb ,
+.Ar nat ,
+.Ar private-endpoint ,
+.Ar appgw ,
+.Ar nsg ,
+or
+.Ar nic .
+.Cm network get
+reads one object by
+.Fl -id
+or by kind, group, and name.
+.Cm subnet create
+allocates a subnet on an existing vnet.
+.Cm nsg rule list
+shows custom rules and the platform default rules.
+.Cm nsg rule add
+and
+.Cm nsg rule remove
+change only custom rules.
+.Pp
+.Cm disk upload
+and
+.Cm disk download
+move a VHD through a disk SAS
+.Pq beginGetAccess ,
+not a storage-account key .
+The file must be a multiple of 512 bytes, end with a VHD footer, and be at
+least 20 MiB plus that 512-byte footer.
+.Cm disk create --size-gb
+makes an empty disk.
+.Cm disk create --upload-bytes
+prepares an upload disk.
+.Pp
+.Cm storage account
+is the ARM account
+.Pq create, list, delete, and
+.Cm keys .
+.Cm storage container
+and
+.Cm storage blob
+are the blob data plane.
+The ARM token is the wrong audience for
+.Li *.blob.core.windows.net .
+Blob calls use a storage token from the refresh token
+.Pq scope
+.Li https://storage.azure.com/user_impersonation ,
+an account key
+.Pq Fl -account-key
+or
+.Ev AZCLI_STORAGE_KEY ,
+or
+.Fl -sas .
+The signed-in user also needs a blob data role.
+.Cm blob put
+defaults to a block blob;
+.Fl -type Ar page
+writes a page blob.
 .Sh EXIT STATUS
 .Ex -std
 .Sh FILES

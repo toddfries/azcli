@@ -36,6 +36,7 @@ use Azure::Diff::VM;
 use Azure::Monitor::Activity;
 use Azure::Recovery::Vault;
 use Azure::Recovery::Replication;
+use Azure::Cli::Plane;
 
 # Global flags before the subcommand: azcli --rw vm power ...
 my $RW = 0;
@@ -71,11 +72,21 @@ my %dispatch = (
     nsg      => \&cmd_nsg,
     nic      => \&cmd_nic,
     vm       => \&cmd_vm,
+    group    => \&Azure::Cli::Plane::cmd_group,
+    resource => \&Azure::Cli::Plane::cmd_resource,
+    disk     => \&Azure::Cli::Plane::cmd_disk,
+    snapshot => \&Azure::Cli::Plane::cmd_snapshot,
+    vnet     => \&Azure::Cli::Plane::cmd_vnet,
+    subnet   => \&Azure::Cli::Plane::cmd_subnet,
+    'public-ip' => \&Azure::Cli::Plane::cmd_public_ip,
+    publicip => \&Azure::Cli::Plane::cmd_public_ip,
+    network  => \&Azure::Cli::Plane::cmd_network,
+    storage  => \&Azure::Cli::Plane::cmd_storage,
     activity => \&cmd_activity,
     asr      => \&cmd_asr,
     rest     => \&cmd_rest,
     version  => sub {
-        print "azcli 0.2\n";
+        print "azcli 0.3\n";
         print "write=" . (Azure::Http::write_allowed() ? "on" : "off") . "\n";
     },
 );
@@ -131,10 +142,10 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli subs [--api-version VER]
   azcli location list [--sub ID] [--format json|text]
 
-  azcli nsg list|get|compare  ...   (NSG inventory + DR compare)
-  azcli nic list  [--sub ID] [--location REGION] [--rg NAME] [--format text|json]
-  azcli nic get   [--sub ID] --rg NAME --name NIC [--full] [--format text|json]
-  azcli vm list|get|status|compare ...
+  azcli nsg list|get|compare|create|delete
+  azcli nsg rule list|add|remove --rg RG --nsg NSG
+  azcli nic list|get|create|delete
+  azcli vm list|get|status|compare|nics|disks|wait|power|snapshot|create ...
   azcli vm nics   [--sub ID] --rg NAME --name VM [--format text|json]
   azcli vm wait   [--sub ID] --rg NAME --name VM
                     [--power online|running|offline|deallocated]
@@ -147,7 +158,22 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli --rw vm snapshot [--sub ID] --rg NAME --name VM
                     [--collection NAME] [--timeout SECS] [--no-instant-access]
 
+  azcli group list|get|create|delete
+  azcli resource list [--rg NAME] [--type TYPE|PREFIX] [--location LOC]
+  azcli disk list|get|create|delete|grant-access|revoke-access|upload|download
+  azcli snapshot list|get|create|delete|download
+                    # disk snapshot (Microsoft.Compute/snapshots), not vm snapshot
+  azcli vnet list|get|create|delete
+  azcli subnet list|get|create|delete --vnet VNET
+  azcli public-ip list|get|create|delete
+  azcli network list [--kind vnet|public-ip|route-table|lb|nat|private-endpoint|appgw|nsg|nic]
+  azcli network get --id ARM_ID | --kind KIND --rg RG --name NAME
+  azcli storage account list|get|create|delete|keys
+  azcli storage container list|create|delete --account NAME
+  azcli storage blob list|get|put|delete|copy --account NAME --container C
+
   Per command: --api-version VER overrides that command's pinned API only.
+  Writes (create, delete, rule add/remove, disk upload, blob put) need --rw.
 
   azcli activity list ...
   azcli asr status|vaults|items|jobs ...
@@ -268,7 +294,10 @@ sub cmd_nsg {
     if ($subcmd eq 'list')    { return nsg_list(@_); }
     if ($subcmd eq 'get')     { return nsg_get(@_); }
     if ($subcmd eq 'compare') { return nsg_compare(@_); }
-    die "usage: azcli nsg list|get|compare ...\n";
+    if ($subcmd eq 'create')  { return Azure::Cli::Plane::nsg_create(@_); }
+    if ($subcmd eq 'delete')  { return Azure::Cli::Plane::nsg_delete(@_); }
+    if ($subcmd eq 'rule')    { return Azure::Cli::Plane::cmd_nsg_rule(@_); }
+    die "usage: azcli nsg list|get|compare|create|delete|rule ...\n";
 }
 
 sub nsg_list {
@@ -473,7 +502,9 @@ sub cmd_vm {
     if ($subcmd eq 'wait')    { return vm_wait(@_); }
     if ($subcmd eq 'power')    { return vm_power(@_); }
     if ($subcmd eq 'snapshot') { return vm_snapshot(@_); }
-    die "usage: azcli vm list|get|status|compare|nics|wait|power|snapshot ...\n";
+    if ($subcmd eq 'create')   { return Azure::Cli::Plane::vm_create(@_); }
+    if ($subcmd eq 'disks')    { return Azure::Cli::Plane::vm_disks(@_); }
+    die "usage: azcli vm list|get|status|compare|nics|disks|wait|power|snapshot|create ...\n";
 }
 
 sub _vm_slim {
@@ -1147,9 +1178,11 @@ sub asr_wait {
 
 sub cmd_nic {
     my $subcmd = shift @_ // '';
-    if ($subcmd eq 'list') { return nic_list(@_); }
-    if ($subcmd eq 'get')  { return nic_get(@_); }
-    die "usage: azcli nic list|get ...\n";
+    if ($subcmd eq 'list')   { return nic_list(@_); }
+    if ($subcmd eq 'get')    { return nic_get(@_); }
+    if ($subcmd eq 'create') { return Azure::Cli::Plane::nic_create(@_); }
+    if ($subcmd eq 'delete') { return Azure::Cli::Plane::nic_delete(@_); }
+    die "usage: azcli nic list|get|create|delete ...\n";
 }
 
 sub nic_list {

@@ -16,6 +16,7 @@ package Azure::Compute::VM;
 use strict;
 use warnings;
 use Azure::Http;
+use Azure::Arm;
 use Azure::Network::NIC;
 use Azure::Text;
 use Carp qw(croak);
@@ -655,6 +656,123 @@ sub format_status_text {
         );
     }
     return join("\n", @out) . "\n";
+}
+
+our $DEFAULT_IMAGE = 'Debian:debian-12:12-gen2:latest';
+our $DEFAULT_SIZE = 'Standard_B1s';
+
+sub parse_image {
+    my ($s) = @_;
+    croak "image required" unless defined $s && length $s;
+    my @p = split /:/, $s, -1;
+    croak "image must be publisher:offer:sku:version"
+        unless @p == 4 && !grep { !length $_ } @p;
+    return {
+        publisher => $p[0],
+        offer => $p[1],
+        sku => $p[2],
+        version => $p[3],
+    };
+}
+
+sub computer_name {
+    my ($name) = @_;
+    my $c = $name // '';
+    $c =~ s/[^A-Za-z0-9-]/-/g;
+    $c =~ s/^-+//;
+    $c =~ s/-+$//;
+    $c = substr($c, 0, 64);
+    $c =~ s/-+$//;
+    croak "computer name empty after sanitizing" unless length $c;
+    return $c;
+}
+
+sub disk_refs {
+    my ($vm) = @_;
+    my $sp = ($vm && $vm->{properties} && $vm->{properties}{storageProfile}) || {};
+    my $os = '';
+    if (ref $sp->{osDisk} eq 'HASH' && ref $sp->{osDisk}{managedDisk} eq 'HASH') {
+        $os = $sp->{osDisk}{managedDisk}{id} // '';
+    }
+    my @data;
+    for my $d (@{ $sp->{dataDisks} // [] }) {
+        next unless ref $d eq 'HASH' && ref $d->{managedDisk} eq 'HASH';
+        push @data, {
+            lun => $d->{lun},
+            name => $d->{name} // '',
+            id => $d->{managedDisk}{id} // '',
+        };
+    }
+    return { osDisk => $os, dataDisks => \@data };
+}
+
+# Linux VM. Azure starts the guest as part of create; there is no
+# create-and-leave-powered-off request. Shut it down afterwards.
+sub create_body {
+    my (%o) = @_;
+    for my $k (qw(location name admin nic_id)) {
+        croak "$k required" unless defined $o{$k} && length $o{$k};
+    }
+    my $image = parse_image($o{image} // $DEFAULT_IMAGE);
+    my $os = {
+        computerName => computer_name($o{computer} // $o{name}),
+        adminUsername => $o{admin},
+    };
+    if (defined $o{ssh_key} && length $o{ssh_key}) {
+        my $key = $o{ssh_key};
+        $key =~ s/\s+\z//;
+        croak "ssh key must start with ssh-" unless $key =~ /^ssh-/;
+        $os->{linuxConfiguration} = {
+            disablePasswordAuthentication => \1,
+            ssh => {
+                publicKeys => [ {
+                    path => "/home/$o{admin}/.ssh/authorized_keys",
+                    keyData => $key,
+                } ],
+            },
+        };
+    } elsif (defined $o{password} && length $o{password}) {
+        croak "password must be 12..123 characters" unless length($o{password}) >= 12 && length($o{password}) <= 123;
+        $os->{adminPassword} = $o{password};
+        $os->{linuxConfiguration} = { disablePasswordAuthentication => \0 };
+    } else {
+        croak "ssh_key or password required";
+    }
+    my $delete = $o{os_disk_delete} // 'Detach';
+    croak "os_disk_delete must be Delete or Detach" unless $delete =~ /^(Delete|Detach)$/;
+    my $body = {
+        location => $o{location},
+        properties => {
+            hardwareProfile => { vmSize => $o{size} // $DEFAULT_SIZE },
+            storageProfile => {
+                imageReference => $image,
+                osDisk => {
+                    createOption => 'FromImage',
+                    deleteOption => $delete,
+                    managedDisk => { storageAccountType => $o{os_disk_sku} // 'Standard_LRS' },
+                },
+            },
+            osProfile => $os,
+            networkProfile => {
+                networkInterfaces => [ {
+                    id => $o{nic_id},
+                    properties => { primary => \1 },
+                } ],
+            },
+        },
+    };
+    $body->{zones} = [ $o{zone} ] if defined $o{zone} && length $o{zone};
+    return $body;
+}
+
+sub put {
+    my ($token, $sub, $rg, $name, $body, %opt) = @_;
+    croak "subscription required" unless $sub;
+    croak "resource group required" unless $rg;
+    croak "name required" unless $name;
+    my $url = "https://management.azure.com/subscriptions/$sub/resourceGroups/$rg/providers/Microsoft.Compute/virtualMachines/$name?api-version=$API";
+    my $resp = Azure::Http::put_json($url, $token, $body);
+    return Azure::Arm::wait_lro($resp, $token, follow => $url, timeout => $opt{timeout}, interval => $opt{interval});
 }
 
 1;
