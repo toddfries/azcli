@@ -65,7 +65,9 @@ my %dispatch = (
     login    => \&cmd_login,
     logout   => \&cmd_logout,
     token    => \&cmd_token,
-    subs     => \&cmd_subs,
+    subs      => \&cmd_subs,
+    location  => \&cmd_location,
+    locations => \&cmd_location,
     nsg      => \&cmd_nsg,
     nic      => \&cmd_nic,
     vm       => \&cmd_vm,
@@ -127,6 +129,7 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli logout
   azcli token                 # print access token (refresh if needed)
   azcli subs [--api-version VER]
+  azcli location list [--sub ID] [--format json|text]
 
   azcli nsg list|get|compare  ...   (NSG inventory + DR compare)
   azcli nic list  [--sub ID] [--location REGION] [--rg NAME] [--format text|json]
@@ -219,6 +222,44 @@ sub cmd_subs {
     my $o = opts(\@_);
     local $Azure::Subs::API = Azure::Opts::api_pin($Azure::Subs::API, $o->{'api-version'});
     my $list = Azure::Subs::list(token());
+    out_json($list);
+}
+
+sub cmd_location {
+    my $subcmd = shift @_ // '';
+    if ($subcmd eq 'list') { return location_list(@_); }
+    die "usage: azcli location list [--sub ID] [--format json|text]\n";
+}
+
+sub location_list {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s format=s)],
+        init     => { format => 'json' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my ($sub, $format) = @{$o}{qw(sub format)};
+    local $Azure::Subs::API = Azure::Opts::api_pin($Azure::Subs::API, $o->{'api-version'});
+    $format = lc($format // 'json');
+    die "invalid --format '$format' (json|text)\n" unless $format =~ /^(json|text)$/;
+
+    my $list = eval { Azure::Subs::list_locations(token(), $sub) };
+    if ($@) {
+        warn "location list failed: $@";
+        exit 1;
+    }
+    $list = [] unless ref $list eq 'ARRAY';
+    if ($format eq 'text') {
+        my @rows = map {
+            my $s = Azure::Subs::slim_location($_);
+            [ $s->{name}, $s->{displayName}, $s->{pairedRegion} || '-' ]
+        } @$list;
+        print Azure::Text::table(
+            header => [qw(NAME DISPLAY PAIRED)],
+            rows   => \@rows,
+        );
+        return;
+    }
     out_json($list);
 }
 

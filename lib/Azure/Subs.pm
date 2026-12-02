@@ -16,6 +16,7 @@ package Azure::Subs;
 use strict;
 use warnings;
 use Azure::Http;
+use Carp qw(croak);
 
 our $API = '2020-01-01';
 
@@ -23,6 +24,34 @@ sub list {
     my ($token) = @_;
     my $url = "https://management.azure.com/subscriptions?api-version=$API";
     return Azure::Http::get_all_pages($url, $token);
+}
+
+# Catalog of location names for one subscription. Same pin as list();
+# --api-version 2022-12-01 adds metadata.pairedRegion on many rows.
+sub locations_url {
+    my ($sub) = @_;
+    croak "subscription required" unless defined $sub && length $sub;
+    return "https://management.azure.com/subscriptions/$sub/locations?api-version=$API";
+}
+
+sub list_locations {
+    my ($token, $sub) = @_;
+    return Azure::Http::get_all_pages(locations_url($sub), $token);
+}
+
+sub slim_location {
+    my ($loc) = @_;
+    $loc = {} unless ref $loc eq 'HASH';
+    my $paired = '';
+    my $pairs = $loc->{metadata}{pairedRegion};
+    if (ref $pairs eq 'ARRAY' && @$pairs && ref $pairs->[0] eq 'HASH') {
+        $paired = $pairs->[0]{name} // '';
+    }
+    return {
+        name          => $loc->{name} // '',
+        displayName   => $loc->{displayName} // '',
+        pairedRegion  => $paired,
+    };
 }
 
 1;

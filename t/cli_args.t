@@ -44,6 +44,19 @@ sub run_cli {
     like($out, qr/shutdown/, 'help mentions shutdown');
     like($out, qr/vm snapshot/, 'help mentions vm snapshot');
     like($out, qr/api-version/, 'help mentions per-command api version');
+    like($out, qr/location list/, 'help mentions location list');
+}
+
+{
+    my ($rc, $out) = run_cli('location');
+    isnt($rc, 0, 'location without subcmd fails');
+    like($out, qr/usage: azcli location list/, 'location usage');
+}
+
+{
+    my ($rc, $out) = run_cli('locations');
+    isnt($rc, 0, 'locations alias without subcmd fails');
+    like($out, qr/usage: azcli location list/, 'locations alias usage');
 }
 
 {

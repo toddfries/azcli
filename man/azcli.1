@@ -17,6 +17,10 @@
 .Nm
 .Cm subs
 .Nm
+.Cm location list
+.Op Fl -sub Ar id
+.Op Fl -format Ar json|text
+.Nm
 .Cm nsg list
 .Op Fl -sub Ar id
 .Op Fl -location Ar region
@@ -226,6 +230,23 @@ Useful for
 .Ss subs
 Lists subscriptions visible to the signed-in principal
 .Pq JSON array .
+.Ss location list
+Lists the locations that subscription may use.
+.Pa name
+is the value for
+.Fl -location
+.Pq Li eastus .
+.Pa displayName
+is the portal label.
+JSON is the default and returns the ARM objects.
+.Fl -format Ar text
+prints name, display name, and paired region when the API sent one.
+The default API version is 2020-01-01.
+.Fl -api-version Ar 2022-12-01
+adds
+.Pa metadata.pairedRegion
+on current subscriptions.
+This catalog is not the set of regions where resources already exist.
 .Ss nsg list
 Lists NSGs in a subscription
 .Pq slim JSON: name, location, resourceGroup, rule counts .
