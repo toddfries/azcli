@@ -25,3 +25,7 @@ scripts/asr-mac-drill.sh is gone; it only drove az.
 ## 2026-12-02 vm restorepoint
 The VM restore-point command is `azcli vm restorepoint`. Disk snapshots stay `snapshot create`.
 `vm snapshot` still dispatches and warns on stderr. Documented pages show only the new name.
+
+## 2026-12-02 resource graph
+Left in future-todo. Not required for costing.
+cost total uses the ARM resources list. cost compare uses Cost Management query.
