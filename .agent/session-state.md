@@ -30,6 +30,10 @@ The VM restore-point command is `azcli vm restorepoint`. Disk snapshots stay `sn
 Left in future-todo. Not required for costing.
 cost total uses the ARM resources list. cost compare uses Cost Management query.
 
+## 2026-12-02 vm resources
+`azcli vm resources` walks one VM: NIC, subnet, vnet, NSG, disks, snapshots of those disks, and restore point collections sourced from the VM.
+Points are on the collection GET with `$expand=restorePoints`.
+
 ## 2026-12-02 vnet list
 vnet list and public-ip list passed the access token as the subscription.
 The subs are plain functions. _pkg_call passes the token in the first argument.

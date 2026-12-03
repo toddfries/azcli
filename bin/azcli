@@ -28,6 +28,7 @@ use Azure::Subs;
 use Azure::Network::NSG;
 use Azure::Network::NIC;
 use Azure::Compute::VM;
+use Azure::Compute::Related;
 use Azure::Compute::RestorePoint;
 use Azure::Vmcli::Names;
 use Azure::Vmcli::State;
@@ -167,7 +168,8 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli nsg list|get|compare|create|delete
   azcli nsg rule list|add|remove --rg RG --nsg NSG
   azcli nic list|get|create|delete
-  azcli vm list|get|status|compare|nics|disks|wait|power|restorepoint|create ...
+  azcli vm list|get|status|compare|nics|disks|resources|wait|power|restorepoint|create ...
+  azcli vm resources [--sub ID] --rg NAME --name VM [--format json|text]
   azcli vm nics   [--sub ID] --rg NAME --name VM [--format text|json]
   azcli vm wait   [--sub ID] --rg NAME --name VM
                     [--power online|running|offline|deallocated]
@@ -522,12 +524,13 @@ sub cmd_vm {
     if ($subcmd eq 'status')  { return vm_status(@_); }
     if ($subcmd eq 'compare') { return vm_compare(@_); }
     if ($subcmd eq 'nics')    { return vm_nics(@_); }
+    if ($subcmd eq 'resources') { return vm_resources(@_); }
     if ($subcmd eq 'wait')    { return vm_wait(@_); }
     if ($subcmd eq 'power')    { return vm_power(@_); }
     if ($subcmd eq 'restorepoint') { return vm_snapshot(@_); }
     if ($subcmd eq 'create')   { return Azure::Cli::Plane::vm_create(@_); }
     if ($subcmd eq 'disks')    { return Azure::Cli::Plane::vm_disks(@_); }
-    die "usage: azcli vm list|get|status|compare|nics|disks|wait|power|restorepoint|create ...\n";
+    die "usage: azcli vm list|get|status|compare|nics|disks|resources|wait|power|restorepoint|create ...\n";
 }
 
 sub _vm_slim {
@@ -1260,6 +1263,39 @@ sub nic_get {
 # ---------------------------------------------------------------------------
 # VM nics / wait / power
 # ---------------------------------------------------------------------------
+
+sub vm_resources {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s name=s format=s)],
+        init     => { format => 'json' },
+        need     => [qw(sub rg name)],
+        defaults => { sub => default_sub() },
+    );
+    my $format = lc($o->{format} // 'json');
+    unless ($format =~ /^(json|text)$/) {
+        die "invalid --format '$format' (json|text)\n";
+    }
+    my $pin = $o->{'api-version'};
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $pin);
+    local $Azure::Compute::Disk::API = Azure::Opts::api_pin($Azure::Compute::Disk::API, $pin);
+    local $Azure::Compute::Snapshot::API = Azure::Opts::api_pin($Azure::Compute::Snapshot::API, $pin);
+    local $Azure::Compute::RestorePoint::API = Azure::Opts::api_pin($Azure::Compute::RestorePoint::API, $pin);
+    local $Azure::Network::NIC::API = Azure::Opts::api_pin($Azure::Network::NIC::API, $pin);
+    local $Azure::Network::Subnet::API = Azure::Opts::api_pin($Azure::Network::Subnet::API, $pin);
+    local $Azure::Network::VNet::API = Azure::Opts::api_pin($Azure::Network::VNet::API, $pin);
+    my $rows = eval {
+        Azure::Compute::Related::walk(token(), $o->{sub}, $o->{rg}, $o->{name});
+    };
+    if ($@) {
+        warn "vm resources failed: $@";
+        exit 1;
+    }
+    if ($format eq 'text') {
+        print Azure::Compute::Related::format_text($rows);
+        return;
+    }
+    out_json($rows);
+}
 
 sub vm_nics {
     my $o = opts(\@_,

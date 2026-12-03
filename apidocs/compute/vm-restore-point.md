@@ -5,7 +5,10 @@ host: https://management.azure.com
 put_col: PUT /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/restorePointCollections/{collection}?api-version={ver}
 body: location=vm.location properties.source.id=vm.id properties.instantAccess=true|false
 # points
-list: GET .../restorePointCollections/{collection}/restorePoints?api-version={ver}
+list_child: GET .../restorePointCollections/{collection}/restorePoints?api-version={ver}
+  # 2025-04-01 returns RequestUrlInvalid. Do not use it.
+list_points: GET .../restorePointCollections/{collection}?$expand=restorePoints&api-version={ver}
+list_cols: GET /subscriptions/{sub}/providers/Microsoft.Compute/restorePointCollections?api-version={ver}
 put_pt: PUT .../restorePointCollections/{collection}/restorePoints/{name}?api-version={ver}
 get_iv: GET .../restorePoints/{name}?$expand=instanceView&api-version={ver}
 ready: properties.provisioningState=Succeeded AND every diskRestorePoints[].completionPercent>=100

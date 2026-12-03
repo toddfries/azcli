@@ -74,6 +74,11 @@ my $rule = Azure::Arm::item_url(
     name => 'n1', child => 'securityRules', child_name => 'ssh', api => '2023-09-01',
 );
 like($rule, qr{/networkSecurityGroups/n1/securityRules/ssh\?}, 'nsg rule url');
+my $arm_id = '/subscriptions/sub/resourceGroups/rg1/providers/Microsoft.Network/virtualNetworks/v1';
+my $abs = Azure::Arm::id_url($arm_id, '2023-09-01');
+like($abs, qr{\Ahttps://management\.azure\.com/subscriptions/sub/resourceGroups/rg1/providers/Microsoft\.Network/virtualNetworks/v1\?api-version=2023-09-01\z}, 'arm id becomes an absolute url');
+my $already = Azure::Arm::id_url('https://management.azure.com/subscriptions/sub/resourceGroups/rg1/providers/Microsoft.Network/virtualNetworks/v1', '2023-09-01');
+like($already, qr{\Ahttps://management\.azure\.com/subscriptions/sub/}, 'absolute id stays absolute');
 
 my $res_url = Azure::Resources::resources_url(sub => $sub, type => 'Microsoft.Compute/disks', location => 'eastus');
 like($res_url, qr/resourceType%20eq%20%27Microsoft.Compute%2Fdisks%27/, 'resource type filter encoded');

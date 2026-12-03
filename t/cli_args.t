@@ -51,7 +51,8 @@ sub run_cli {
     like($out, qr/location list/, 'help mentions location list');
     like($out, qr/disk list/, 'help mentions disk list');
     like($out, qr/snapshot list/, 'help mentions disk snapshot');
-    like($out, qr/vm list\|get\|status\|compare\|nics\|disks\|wait\|power\|restorepoint\|create/, 'help mentions vm create');
+    like($out, qr/vm list\|get\|status\|compare\|nics\|disks\|resources\|wait\|power\|restorepoint\|create/, 'help mentions vm create');
+    like($out, qr/vm resources/, 'help mentions vm resources');
     like($out, qr/resource list/, 'help mentions resource list');
     like($out, qr/nsg rule/, 'help mentions nsg rules');
     like($out, qr/subnet list/, 'help mentions subnet');

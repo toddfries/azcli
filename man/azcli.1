@@ -98,6 +98,11 @@
 .Fl -rg Ar name
 .Fl -name Ar vm
 .Nm
+.Cm vm resources
+.Fl -rg Ar name
+.Fl -name Ar vm
+.Op Fl -format Ar json|text
+.Nm
 .Cm vm wait
 .Fl -rg Ar name
 .Fl -name Ar vm
@@ -302,6 +307,16 @@ entirely to use
 .Ev AZCLI_SUB .
 .Ss vm nics
 Lists NICs attached to one VM, including MAC and private IPs.
+.Ss vm resources
+Lists the ARM resources tied to one VM.
+That is the VM, its NICs, each NIC subnet and that subnet's vnet, NSG,
+route table, and NAT gateway, any public IP, the OS and data disks, disk
+snapshots whose source is one of those disks, and restore point collections
+whose source is the VM.
+Points inside a collection come from
+.Li $expand=restorePoints
+on the collection.
+A subnet or NSG in another resource group is included.
 .Ss vm wait
 Polls instance view until the power state has settled, or the timeout expires.
 .Ar online

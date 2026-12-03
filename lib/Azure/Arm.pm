@@ -67,6 +67,9 @@ sub id_url {
     croak "id required" unless defined $id && length $id;
     croak "api required" unless defined $api && length $api;
     $id =~ s/\?.*\z//;
+    if ($id =~ m{\A/}) {
+        $id = 'https://management.azure.com' . $id;
+    }
     return $id . "?api-version=" . seg($api);
 }
 

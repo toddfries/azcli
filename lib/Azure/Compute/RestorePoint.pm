@@ -37,6 +37,26 @@ sub collection_url {
     return _arm($sub, $rg) . "/restorePointCollections/$name?api-version=$API";
 }
 
+sub collections_subscription_url {
+    my ($sub) = @_;
+    croak "subscription required" unless $sub;
+    return "https://management.azure.com/subscriptions/$sub/providers/Microsoft.Compute/restorePointCollections?api-version=$API";
+}
+
+sub list_collections_subscription {
+    my ($token, $sub) = @_;
+    return Azure::Http::get_all_pages(collections_subscription_url($sub), $token);
+}
+
+# $expand=restorePoints is the read that returns the points. The child
+# collection URL (.../restorePoints) is rejected on this pin.
+sub get_collection {
+    my ($token, $sub, $rg, $name, %opt) = @_;
+    my $url = collection_url($sub, $rg, $name);
+    $url .= '&$expand=restorePoints' if $opt{expand};
+    return Azure::Http::get_json($url, $token);
+}
+
 sub points_url {
     my ($sub, $rg, $collection) = @_;
     croak "collection required" unless defined $collection && length $collection;
