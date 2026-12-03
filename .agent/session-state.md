@@ -31,7 +31,9 @@ Left in future-todo. Not required for costing.
 cost total uses the ARM resources list. cost compare uses Cost Management query.
 
 ## 2026-12-03 distribution
-Makefile.PL version is $Azure::VERSION 0.0.1. The port bake is waiting for /tlaptop.f/todd/distfiles.
+Makefile.PL version is $Azure::VERSION 0.0.1. extra_docs installs man pages and the example configs with cp.
+The OpenBSD package is /usr/ports/packages/amd64/all/azcli-0.0.1.tgz. The port directory is /usr/ports/openbsd-wip/sysutils/azcli and is not committed in this repo.
+Milestone mail sent: azcli: package 0.0.1.
 
 ## 2026-12-02 vm resources
 `azcli vm resources` walks one VM: NIC, subnet, vnet, NSG, disks, snapshots of those disks, and restore point collections sourced from the VM.

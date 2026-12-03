@@ -50,13 +50,19 @@ extra_docs :
 	$(MKPATH) $(DESTDIR)$(PREFIX)/man/man1
 	$(MKPATH) $(DESTDIR)$(PREFIX)/man/man7
 	$(MKPATH) $(DESTDIR)$(PREFIX)/share/examples/azcli
-	$(INSTALL_DATA) man/azcli.1 $(DESTDIR)$(PREFIX)/man/man1/azcli.1
-	$(INSTALL_DATA) man/azcli-login.7 $(DESTDIR)$(PREFIX)/man/man7/azcli-login.7
-	$(INSTALL_DATA) man/azcli-nsg.7 $(DESTDIR)$(PREFIX)/man/man7/azcli-nsg.7
-	$(INSTALL_DATA) man/azcli-setup.7 $(DESTDIR)$(PREFIX)/man/man7/azcli-setup.7
-	$(INSTALL_DATA) conf/azcli.json $(DESTDIR)$(PREFIX)/share/examples/azcli/azcli.json
-	$(INSTALL_DATA) conf/azcli.json.example $(DESTDIR)$(PREFIX)/share/examples/azcli/azcli.json.example
-	$(INSTALL_DATA) conf/azcli.local.json.example $(DESTDIR)$(PREFIX)/share/examples/azcli/azcli.local.json.example
-	$(INSTALL_DATA) conf/nsg-pair-map.example.json $(DESTDIR)$(PREFIX)/share/examples/azcli/nsg-pair-map.example.json
+	$(CP) man/azcli.1 $(DESTDIR)$(PREFIX)/man/man1/azcli.1
+	$(CP) man/azcli-login.7 $(DESTDIR)$(PREFIX)/man/man7/azcli-login.7
+	$(CP) man/azcli-nsg.7 $(DESTDIR)$(PREFIX)/man/man7/azcli-nsg.7
+	$(CP) man/azcli-setup.7 $(DESTDIR)$(PREFIX)/man/man7/azcli-setup.7
+	$(CP) conf/azcli.json.example $(DESTDIR)$(PREFIX)/share/examples/azcli/azcli.json.example
+	$(CP) conf/azcli.local.json.example $(DESTDIR)$(PREFIX)/share/examples/azcli/azcli.local.json.example
+	$(CP) conf/nsg-pair-map.example.json $(DESTDIR)$(PREFIX)/share/examples/azcli/nsg-pair-map.example.json
+	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/man/man1/azcli.1
+	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/man/man7/azcli-login.7
+	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/man/man7/azcli-nsg.7
+	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/man/man7/azcli-setup.7
+	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/share/examples/azcli/azcli.json.example
+	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/share/examples/azcli/azcli.local.json.example
+	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/share/examples/azcli/nsg-pair-map.example.json
 END
 }
