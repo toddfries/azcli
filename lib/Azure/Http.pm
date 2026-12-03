@@ -20,8 +20,9 @@ use HTTP::Request;
 use JSON qw(decode_json encode_json);
 use Carp qw(croak);
 use HTTP::Date ();
+use Azure;
 
-our $VERSION = '0.1';
+our $VERSION = $Azure::VERSION;
 
 # Write gate: non-GET requires enable_write() / azcli --rw / AZCLI_RW=1.
 our $ALLOW_WRITE = 0;

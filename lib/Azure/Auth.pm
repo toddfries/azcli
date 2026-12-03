@@ -24,8 +24,9 @@ use IO::Socket::INET;
 use Time::HiRes qw(sleep);
 use Carp qw(croak);
 use Azure::Config;
+use Azure;
 
-our $VERSION = '0.1';
+our $VERSION = $Azure::VERSION;
 
 sub _ua {
     return LWP::UserAgent->new(agent => "azcli-perl/$VERSION", timeout => 30);

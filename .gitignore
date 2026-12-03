@@ -10,3 +10,10 @@ local/
 snapshots/*.json
 !snapshots/.gitkeep
 log/
+/Makefile
+/MYMETA.json
+/MYMETA.yml
+/blib/
+/pm_to_blib
+/MANIFEST
+/Makefile.old

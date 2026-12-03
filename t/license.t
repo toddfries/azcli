@@ -37,6 +37,7 @@ find({
     },
     no_chdir => 1,
 }, "$root/bin", "$root/lib", "$root/t");
+push @files, "$root/Makefile.PL" if -f "$root/Makefile.PL";
 
 # also bin/azcli may not end in .pm
 {

@@ -30,6 +30,9 @@ The VM restore-point command is `azcli vm restorepoint`. Disk snapshots stay `sn
 Left in future-todo. Not required for costing.
 cost total uses the ARM resources list. cost compare uses Cost Management query.
 
+## 2026-12-03 distribution
+Makefile.PL version is $Azure::VERSION 0.0.1. The port bake is waiting for /tlaptop.f/todd/distfiles.
+
 ## 2026-12-02 vm resources
 `azcli vm resources` walks one VM: NIC, subnet, vnet, NSG, disks, snapshots of those disks, and restore point collections sourced from the VM.
 Points are on the collection GET with `$expand=restorePoints`.

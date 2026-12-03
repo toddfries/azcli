@@ -39,6 +39,7 @@ use Azure::Recovery::Vault;
 use Azure::Recovery::Replication;
 use Azure::Cli::Plane;
 use Azure::Cost;
+use Azure;
 
 # Global flags before the subcommand: azcli --rw vm power ...
 my $RW = 0;
@@ -104,7 +105,7 @@ my %dispatch = (
     asr      => \&cmd_asr,
     rest     => \&cmd_rest,
     version  => sub {
-        print "azcli 0.4\n";
+        print "azcli $Azure::VERSION\n";
         print "write=" . (Azure::Http::write_allowed() ? "on" : "off") . "\n";
         print "dry-run=" . (Azure::Cost::dry_run() ? "on" : "off") . "\n";
         print "cost-period=" . Azure::Cost::period() . "\n";

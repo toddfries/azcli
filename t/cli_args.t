@@ -18,7 +18,9 @@ use strict;
 use warnings;
 use FindBin;
 use File::Find;
+use lib "$FindBin::Bin/../lib";
 use Test::More;
+use Azure;
 
 my $bin = "$FindBin::Bin/../bin/azcli";
 ok(-x $bin, 'azcli executable');
@@ -78,7 +80,7 @@ sub run_cli {
 {
     my ($rc, $out) = run_cli('version');
     is($rc, 0, 'version ok');
-    like($out, qr/azcli /, 'version string');
+    like($out, qr/^azcli \Q$Azure::VERSION\E\n/m, 'version matches Azure::VERSION');
     like($out, qr/write=/, 'version shows write gate');
 }
 
