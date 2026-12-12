@@ -6,7 +6,8 @@
 .Nd authentication flows used by azcli
 .Sh DESCRIPTION
 .Nm azcli
-supports three ways to get an ARM access token.
+supports device code, PKCE, a service principal, and the system-assigned
+managed identity on a VM.
 .Ar auto
 tries device code, then PKCE.
 Prefer PKCE long-term.
@@ -33,9 +34,13 @@ Returns cached access token if
 .It
 Tries refresh_token grant when present.
 .It
+For
+.Ar mode mi ,
+reads the instance metadata service again.
+.It
 Else errors asking you to run
 .Cm azcli login .
-An expired cache with no refresh token cannot be renewed in place.
+An expired device, PKCE, or service-principal cache with no refresh token cannot be renewed in place.
 .El
 .Sh MODE DEVICE
 .Bd -literal -offset indent
@@ -80,6 +85,31 @@ and
 .Sh MODE SP
 Client credentials with secret.
 Unattended only.
+.Sh MODE MI
+System-assigned managed identity.
+No
+.Pa client_id
+query, no secret, and no refresh token.
+.Bd -literal -offset indent
+GET http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https://management.azure.com/
+  Metadata: true
+
+GET http://169.254.169.254/metadata/instance?api-version=2021-02-01
+  Metadata: true
+.Ed
+.Pp
+The token response supplies the identity
+.Pa client_id .
+The instance document supplies
+.Pa compute.subscriptionId .
+The tenant is the
+.Pa tid
+claim in the access token.
+An explicit
+.Ev AZCLI_SUB
+still overrides that subscription;
+.Fl -sub
+overrides both.
 .Sh SECURITY
 .Bl -bullet
 .It

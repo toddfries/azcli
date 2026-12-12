@@ -18,7 +18,8 @@ use warnings;
 use JSON qw(decode_json encode_json);
 use LWP::UserAgent;
 use HTTP::Request::Common qw(POST);
-use MIME::Base64 qw(encode_base64);
+use MIME::Base64 qw(encode_base64 decode_base64);
+use HTTP::Request;
 use Digest::SHA qw(sha256);
 use IO::Socket::INET;
 use Time::HiRes qw(sleep);
@@ -293,6 +294,7 @@ sub login_client_credentials {
 }
 
 # Return a cached token, refresh it, or ask for azcli login.
+# mode mi has no refresh token; an expired cache is read again from IMDS.
 sub get_access_token {
     my (%opt) = @_;
     my $cfg = $opt{config} // Azure::Config::load();
@@ -306,11 +308,33 @@ sub get_access_token {
         croak "Cached login used az, which azcli no longer calls. Run: azcli login\n";
     }
 
+    if ($cache && ($cache->{mode} // '') eq 'mi') {
+        my ($fresh, $err) = login_mi($cfg);
+        croak "managed identity token refresh failed: $err\n" if !$fresh;
+        return $fresh->{access_token};
+    }
+
     if (my $refreshed = try_refresh($cfg, $cache)) {
         return $refreshed->{access_token};
     }
 
     croak "No valid token. Run: azcli login\n";
+}
+
+# Subscription for commands that omit --sub.
+# An explicit AZCLI_SUB wins. Otherwise mode mi uses the VM metadata
+# subscription stored at login, and every other mode uses config.
+sub default_subscription {
+    my ($cfg) = @_;
+    $cfg //= Azure::Config::load();
+    if (!$ENV{AZCLI_SUB}) {
+        my $cache = eval { load_cache($cfg->{token_path}) };
+        if ($cache && ($cache->{mode} // '') eq 'mi') {
+            my $sub = $cache->{subscription_id} // '';
+            return $sub if length $sub;
+        }
+    }
+    return $cfg->{subscription_id};
 }
 
 our $STORAGE_SCOPE = 'https://storage.azure.com/user_impersonation offline_access';
@@ -390,13 +414,112 @@ sub get_scoped_token {
         . "or pass --account-key / AZCLI_STORAGE_KEY, or --sas.\n";
 }
 
+# System-assigned managed identity. No client_id query, no secret, no refresh token.
+# $IMDS_FETCH is a test hook: sub { my ($url) = @_; return HTTP::Response }.
+our $IMDS_TOKEN_URL = 'http://169.254.169.254/metadata/identity/oauth2/token';
+our $IMDS_INSTANCE_URL = 'http://169.254.169.254/metadata/instance';
+our $IMDS_TOKEN_API = '2018-02-01';
+our $IMDS_INSTANCE_API = '2021-02-01';
+our $IMDS_FETCH;
+
+sub imds_request {
+    my ($url) = @_;
+    my $req = HTTP::Request->new(GET => $url);
+    $req->header(Metadata => 'true');
+    return $req;
+}
+
+sub _imds_ua {
+    my $ua = LWP::UserAgent->new(agent => "azcli-perl/$VERSION", timeout => 10);
+    $ua->no_proxy('169.254.169.254');
+    return $ua;
+}
+
+sub imds_get {
+    my ($url) = @_;
+    return $IMDS_FETCH->($url) if $IMDS_FETCH;
+    return _imds_ua()->request(imds_request($url));
+}
+
+sub jwt_payload {
+    my ($jwt) = @_;
+    return {} unless defined $jwt && $jwt =~ /\A[^.]+\.([^.]+)\./;
+    my $p = $1;
+    $p =~ tr{-_}{+/};
+    my $pad = (4 - length($p) % 4) % 4;
+    $p .= '=' x $pad;
+    my $json = eval { decode_base64($p) };
+    return {} unless defined $json && length $json;
+    my $data = eval { decode_json($json) };
+    return ref $data eq 'HASH' ? $data : {};
+}
+
+sub _imds_fail {
+    my ($what, $res) = @_;
+    my $line = $res && $res->can('status_line') ? $res->status_line : 'no response';
+    my $body = $res && $res->can('decoded_content') ? ($res->decoded_content // '') : '';
+    $body =~ s/\s+/ /g;
+    $body = substr($body, 0, 240) if length $body > 240;
+    return "$what failed: $line $body";
+}
+
+sub login_mi {
+    my ($cfg, %opt) = @_;
+    my $fetch = $opt{fetch} // \&imds_get;
+    my $resource = $opt{resource} // 'https://management.azure.com/';
+    my $token_url = $IMDS_TOKEN_URL
+        . '?api-version=' . _ue($IMDS_TOKEN_API)
+        . '&resource=' . _ue($resource);
+    my $res = eval { $fetch->($token_url) };
+    return (undef, "IMDS token request failed: $@") if $@ || !$res;
+    unless ($res->is_success) {
+        return (undef, _imds_fail('IMDS token', $res));
+    }
+    my $data = eval { decode_json($res->decoded_content // '{}') } // {};
+    my $access = $data->{access_token} // '';
+    return (undef, "IMDS token response had no access_token") unless length $access;
+    my $claims = jwt_payload($access);
+    my $client_id = $data->{client_id} // $claims->{appid} // '';
+    my $tenant = $claims->{tid} // '';
+    return (undef, "IMDS token had no client_id") unless length $client_id;
+    return (undef, "IMDS token had no tenant id") unless length $tenant;
+
+    my $inst_url = $IMDS_INSTANCE_URL . '?api-version=' . _ue($IMDS_INSTANCE_API);
+    my $ires = eval { $fetch->($inst_url) };
+    return (undef, "IMDS instance request failed: $@") if $@ || !$ires;
+    unless ($ires->is_success) {
+        return (undef, _imds_fail('IMDS instance', $ires));
+    }
+    my $meta = eval { decode_json($ires->decoded_content // '{}') } // {};
+    my $compute = ref $meta->{compute} eq 'HASH' ? $meta->{compute} : {};
+    my $sub = $compute->{subscriptionId} // '';
+    return (undef, "IMDS instance metadata had no subscriptionId") unless length $sub;
+
+    my $expires_in = $data->{expires_in} // 3600;
+    my $cache = {
+        access_token    => $access,
+        expires_at      => time() + $expires_in,
+        tenant          => $tenant,
+        client_id       => $client_id,
+        subscription_id => $sub,
+        scope           => $resource,
+        mode            => 'mi',
+        token_type      => $data->{token_type} // 'Bearer',
+    };
+    save_cache($cfg->{token_path}, $cache);
+    return ($cache, undef);
+}
+
 sub login {
     my (%opt) = @_;
     my $cfg = $opt{config} // Azure::Config::load();
-    my $mode = $opt{mode} // 'auto'; # auto|pkce|device|sp
+    my $mode = $opt{mode} // 'auto'; # auto|pkce|device|sp|mi
 
     if ($mode eq 'az') {
         return (undef, "mode az was removed; azcli does not call az. Use device, pkce, or sp.\n");
+    }
+    if ($mode eq 'mi') {
+        return login_mi($cfg, %opt);
     }
     if ($mode eq 'auto') {
         my ($c, $e);

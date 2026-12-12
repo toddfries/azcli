@@ -4,11 +4,11 @@ goal: Azure control plane for this subscription. DR compare (NSG + VM, two regio
 # map
 auth|oauth2.md scopes.md token-cache.md
 arm|subscriptions.md pagination.md resources.md groups.md
-network|nsg.md nsg-rules.md nic.md vnet.md subnet.md public-ip.md
+network|nsg.md nsg-rules.md nic.md vnet.md subnet.md public-ip.md https-inventory.md
 compute|vm.md vm-instance-view.md vm-power.md vm-create.md vm-restore-point.md disk.md disk-snapshot.md disk-upload.md
 storage|account.md blob.md
 monitor|activity-log.md
-recovery|asr.md
+recovery|asr.md backup.md
 cost|report.md
 dr|nsg-compare.md vm-compare.md mac-nic-preserve.md
 # write gate

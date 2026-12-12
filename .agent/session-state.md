@@ -30,6 +30,16 @@ The VM restore-point command is `azcli vm restorepoint`. Disk snapshots stay `sn
 Left in future-todo. Not required for costing.
 cost total uses the ARM resources list. cost compare uses Cost Management query.
 
+## 2026-12-03 inventory https
+`azcli inventory https` lists TLS connect targets and inbound NSG rules that allow port 443 to a VM.
+Storage public endpoints have a hostname and port 443 and an empty address. Private endpoints fill the address. Service endpoints are subnet routes and have neither address nor port.
+
+## 2026-12-11 backup and managed identity
+`azcli login --mode mi` reads the system-assigned identity from IMDS and stores no refresh token.
+`azcli backup items|points` lists Recovery Services protected items and recovery points (API 2023-04-01).
+`azcli --rw backup trigger` starts one IaasVMBackupRequest. A 403 stops. It waits for a new recovery point with both an instant-restore tier and a vault tier.
+Tenant resource names stay in gitignored `local/`.
+
 ## 2026-12-03 distribution
 Makefile.PL version is $Azure::VERSION 0.0.1. extra_docs installs man pages and the example configs with cp.
 The OpenBSD package is /usr/ports/packages/amd64/all/azcli-0.0.1.tgz. The port directory is /usr/ports/openbsd-wip/sysutils/azcli and is not committed in this repo.

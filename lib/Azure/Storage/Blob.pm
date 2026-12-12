@@ -23,7 +23,6 @@ use Carp qw(croak);
 use URI::Escape qw(uri_escape);
 use MIME::Base64 qw(encode_base64);
 use HTTP::Date qw(time2str);
-use XML::LibXML;
 
 our $VERSION_HDR = '2023-11-03';
 our $BLOCK = 4 * 1024 * 1024;
@@ -64,6 +63,8 @@ sub object_url {
 sub parse_list {
     my ($xml) = @_;
     croak "xml required" unless defined $xml && length $xml;
+    eval { require XML::LibXML; 1 }
+        or croak "XML::LibXML is required to parse blob listings\n";
     my $doc = XML::LibXML->load_xml(string => $xml);
     my @items;
     for my $node ($doc->findnodes('//*[local-name()="Container" or local-name()="Blob"]')) {

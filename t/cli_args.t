@@ -44,7 +44,8 @@ sub run_cli {
     like($out, qr/activity list/, 'help mentions activity list');
     like($out, qr/asr status/, 'help mentions asr status');
     unlike($out, qr/asr-mac-drill/, 'help does not mention the removed drill script');
-    like($out, qr/auto\|pkce\|device\|sp/, 'help login modes');
+    like($out, qr/auto\|pkce\|device\|sp\|mi/, 'help login modes');
+    like($out, qr/backup items/, 'help mentions backup items');
     unlike($out, qr/device\|az\|sp/, 'help does not offer mode az');
     like($out, qr/shutdown/, 'help mentions shutdown');
     like($out, qr/vm restorepoint/, 'help mentions vm restorepoint');
@@ -56,6 +57,7 @@ sub run_cli {
     like($out, qr/vm list\|get\|status\|compare\|nics\|disks\|resources\|wait\|power\|restorepoint\|create/, 'help mentions vm create');
     like($out, qr/vm resources/, 'help mentions vm resources');
     like($out, qr/resource list/, 'help mentions resource list');
+    like($out, qr/inventory https/, 'help mentions inventory https');
     like($out, qr/nsg rule/, 'help mentions nsg rules');
     like($out, qr/subnet list/, 'help mentions subnet');
     like($out, qr/storage blob/, 'help mentions blob storage');
@@ -63,6 +65,12 @@ sub run_cli {
     like($out, qr/--cost-period/, 'help mentions cost period');
     like($out, qr/cost sections/, 'help mentions cost sections');
     like($out, qr/cost compare/, 'help mentions cost compare');
+}
+
+{
+    my ($rc, $out) = run_cli('inventory');
+    isnt($rc, 0, 'inventory without subcmd fails');
+    like($out, qr/usage: azcli inventory https/, 'inventory usage');
 }
 
 {

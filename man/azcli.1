@@ -8,7 +8,7 @@
 .Nm
 .Op Fl -rw
 .Cm login
-.Op Fl -mode Ar auto|pkce|device|sp
+.Op Fl -mode Ar auto|pkce|device|sp|mi
 .Op Fl -no-browser
 .Nm
 .Cm logout
@@ -88,6 +88,23 @@
 .Op Fl -name Ar vm
 .Op Fl -vault Ar name
 .Nm
+.Cm backup items
+.Op Fl -sub Ar id
+.Op Fl -rg Ar name
+.Op Fl -vault Ar name
+.Op Fl -vm Ar name
+.Nm
+.Cm backup points
+.Op Fl -sub Ar id
+.Op Fl -vm Ar name
+.Op Fl -item-id Ar id
+.Nm
+.Op Fl -rw
+.Cm backup trigger
+.Op Fl -sub Ar id
+.Op Fl -vm Ar name
+.Op Fl -item-id Ar id
+.Nm
 .Cm nic list
 .Nm
 .Cm nic get
@@ -101,6 +118,10 @@
 .Cm vm resources
 .Fl -rg Ar name
 .Fl -name Ar vm
+.Op Fl -format Ar json|text
+.Nm
+.Cm inventory https
+.Op Fl -sub Ar id
 .Op Fl -format Ar json|text
 .Nm
 .Cm vm wait
@@ -237,7 +258,15 @@ mode.
 .El
 .Sh COMMANDS
 .Ss login
-Interactive or CLI-backed token acquisition.
+Interactive token acquisition, service-principal client credentials, or the
+system-assigned managed identity on the VM
+.Pq Fl -mode Ar mi .
+.Ar mi
+reads the ARM token from the instance metadata service and stores no secret
+and no refresh token.
+The printed
+.Pa client_id
+is the identity from that response.
 Prints a small JSON status object on success.
 .Ss logout
 Deletes the token cache file.
@@ -307,6 +336,35 @@ entirely to use
 .Ev AZCLI_SUB .
 .Ss vm nics
 Lists NICs attached to one VM, including MAC and private IPs.
+.Ss inventory https
+Lists two inventories for one subscription.
+.Sy endpoints
+are places a client opens TLS the way it opens HTTPS:
+storage account HTTPS endpoints (blob, queue, table, file, dfs, web,
+and a custom domain), the private endpoint address for each of those
+when one exists, subnet service endpoints
+.Pq Microsoft.Storage
+and the other services configured on a subnet ,
+Application Gateway listeners whose protocol is Https, and any other
+private endpoint
+.Pq Key Vault, web, and the rest
+with its private address and DNS name.
+A public storage hostname has no address in ARM, so
+.Sy ip
+is empty there.
+Port is 443 unless the listener says otherwise.
+.Sy nsg
+is each inbound Allow rule, custom or default, that covers port 443
+.Pq Tcp, Udp, or any protocol
+on an NSG attached to a VM NIC or to that NIC's subnet.
+.Li AllowVNetInBound
+matches because its port range is all ports.
+An NSG that is not attached to a VM is omitted.
+JSON is an object with
+.Sy endpoints
+and
+.Sy nsg .
+Text prints those two sections.
 .Ss vm resources
 Lists the ARM resources tied to one VM.
 That is the VM, its NICs, each NIC subnet and that subnet's vnet, NSG,
@@ -419,6 +477,31 @@ prints the ARM object.
 .Ss asr wait
 Poll protected-item state
 .Pq default Protected .
+.Ss backup items
+Lists Recovery Services backup protected items.
+Pass
+.Fl -vault
+with
+.Fl -rg
+for one vault, or omit both to read every vault in the subscription.
+.Fl -vm
+keeps the item whose friendly name, virtual machine id, or item name matches that VM.
+.Ss backup points
+Lists recovery points for one protected item.
+.Ss backup trigger
+Starts one on-demand IaaS VM backup in the existing vault.
+It waits until a new recovery point carries both an instant-restore tier
+.Pq InstantRP
+and a vault tier
+.Pq HardenedRP or VaultStandard .
+A tier marked Deleted does not count.
+A new disk snapshot is included in the result when Azure emits one.
+A 403 or AuthorizationFailed stops the command.
+Backup Operator on the vault is assigned from outside the VM.
+.Fl -dry-run
+requires
+.Fl -item-id
+and does not call Azure.
 .Ss rest
 Send one ARM URL.
 GET is allowed by default.

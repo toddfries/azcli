@@ -29,6 +29,7 @@ use Azure::Network::NSG;
 use Azure::Network::NIC;
 use Azure::Compute::VM;
 use Azure::Compute::Related;
+use Azure::Inventory::Https;
 use Azure::Compute::RestorePoint;
 use Azure::Vmcli::Names;
 use Azure::Vmcli::State;
@@ -37,6 +38,8 @@ use Azure::Diff::VM;
 use Azure::Monitor::Activity;
 use Azure::Recovery::Vault;
 use Azure::Recovery::Replication;
+use Azure::Recovery::Backup;
+use Azure::Compute::Snapshot;
 use Azure::Cli::Plane;
 use Azure::Cost;
 use Azure;
@@ -92,6 +95,7 @@ my %dispatch = (
     vm       => \&cmd_vm,
     group    => \&Azure::Cli::Plane::cmd_group,
     resource => \&Azure::Cli::Plane::cmd_resource,
+    inventory => \&cmd_inventory,
     disk     => \&Azure::Cli::Plane::cmd_disk,
     snapshot => \&Azure::Cli::Plane::cmd_snapshot,
     vnet     => \&Azure::Cli::Plane::cmd_vnet,
@@ -103,6 +107,7 @@ my %dispatch = (
     cost     => \&Azure::Cli::Plane::cmd_cost,
     activity => \&cmd_activity,
     asr      => \&cmd_asr,
+    backup   => \&cmd_backup,
     rest     => \&cmd_rest,
     version  => sub {
         print "azcli $Azure::VERSION\n";
@@ -131,7 +136,7 @@ sub token {
 }
 
 sub default_sub {
-    return Azure::Config::load()->{subscription_id};
+    return Azure::Auth::default_subscription();
 }
 
 # One parse path for every command: Getopt, defaults, required flags.
@@ -160,7 +165,7 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
            --cost-period hour|month (default month, 730 hours; or AZCLI_COST_PERIOD).
            A missing rate is a gap. It is not counted as zero.
 
-  azcli login [--mode auto|pkce|device|sp] [--no-browser]
+  azcli login [--mode auto|pkce|device|sp|mi] [--no-browser]
   azcli logout
   azcli token                 # print access token (refresh if needed)
   azcli subs [--api-version VER]
@@ -185,6 +190,7 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
 
   azcli group list|get|create|delete
   azcli resource list [--rg NAME] [--type TYPE|PREFIX] [--location LOC]
+  azcli inventory https [--sub ID] [--format json|text]
   azcli disk list|get|create|delete|grant-access|revoke-access|upload|download
   azcli snapshot list|get|create|delete|download
                     # disk snapshot (Microsoft.Compute/snapshots), not vm restorepoint
@@ -209,6 +215,15 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli asr wait  [--sub ID] [--rg NAME] [--vault NAME]
                     --name FRIENDLY_OR_ID [--state Protected]
                     [--timeout SECS] [--interval SECS] [--no-synced]
+
+  azcli backup items  [--sub ID] [--rg RG] [--vault NAME] [--vm VM] [--full]
+  azcli backup points [--sub ID] [--rg RG] [--vault NAME]
+                    (--vm VM | --item NAME | --item-id ARM_ID) [--full]
+  azcli --rw backup trigger [--sub ID] [--rg RG] [--vault NAME]
+                    (--vm VM | --item NAME | --item-id ARM_ID)
+                    [--timeout SECS] [--interval SECS]
+                    # one RSV backup job: a new recovery point and, with --vm,
+                    # a new instant-restore disk snapshot. 403 stops.
 
   azcli rest --method GET|PUT|POST|PATCH|DELETE --url URL
              [--body JSON|-]     # non-GET requires --rw
@@ -235,7 +250,11 @@ sub cmd_login {
         exit 2;
     };
     my $cfg = Azure::Config::load();
-    print STDERR "tenant=$cfg->{tenant_id} client_id=$cfg->{client_id} mode=$mode\n";
+    if ($mode eq 'mi') {
+        print STDERR "mode=mi\n";
+    } else {
+        print STDERR "tenant=$cfg->{tenant_id} client_id=$cfg->{client_id} mode=$mode\n";
+    }
     my ($cache, $err) = Azure::Auth::login(
         config => $cfg,
         mode   => $mode,
@@ -245,13 +264,19 @@ sub cmd_login {
         warn "login failed: $err\n";
         exit 1;
     }
-    print encode_json({
+    my $status = {
         ok => 1,
         mode => $cache->{mode},
         expires_at => $cache->{expires_at},
         token_path => $cfg->{token_path},
+        client_id => $cache->{client_id},
+        tenant => $cache->{tenant},
         has_refresh => $cache->{refresh_token} ? \1 : \0,
-    });
+    };
+    if (defined $cache->{subscription_id} && length $cache->{subscription_id}) {
+        $status->{subscription_id} = $cache->{subscription_id};
+    }
+    print encode_json($status);
     print "\n";
 }
 
@@ -974,6 +999,220 @@ sub activity_list {
 # Azure Site Recovery (ASR)
 # ---------------------------------------------------------------------------
 
+sub backup_stop {
+    my ($err) = @_;
+    if (Azure::Recovery::Backup::call_denied($err)) {
+        warn "backup stopped: Azure denied the call. "
+            . "Assign Backup Operator on that vault from outside this VM, then run the backup again.\n";
+        exit 1;
+    }
+    warn $err;
+    exit 1;
+}
+
+sub backup_vm_disks {
+    my ($tok, $sub, $vm) = @_;
+    my $list = Azure::Compute::VM::list_subscription($tok, $sub);
+    for my $row (@{ $list // [] }) {
+        next unless lc($row->{name} // '') eq lc($vm);
+        my $rg = Azure::Compute::VM::resource_group_from_id($row->{id} // '');
+        my $full = Azure::Compute::VM::get($tok, $sub, $rg, $row->{name});
+        return ($rg, Azure::Recovery::Backup::disk_ids_from_vm($full));
+    }
+    return ('', []);
+}
+
+sub backup_snap_names {
+    my ($tok, $sub, $vm, $disks) = @_;
+    my $list = Azure::Compute::Snapshot::list_subscription($tok, $sub);
+    my @names;
+    for my $sn (@{ $list // [] }) {
+        next unless Azure::Recovery::Backup::snapshot_hit($sn, vm => $vm, disks => $disks);
+        push @names, $sn->{name} if length($sn->{name} // '');
+    }
+    return \@names;
+}
+
+sub backup_point_names {
+    my ($tok, $item_id) = @_;
+    my @names = map { $_->{name} } @{ backup_points_slim($tok, $item_id) };
+    return \@names;
+}
+
+sub backup_points_slim {
+    my ($tok, $item_id) = @_;
+    my $pts = Azure::Recovery::Backup::list_points($tok, $item_id);
+    my @slim;
+    for my $rp (@{ $pts // [] }) {
+        my $s = Azure::Recovery::Backup::slim_point($rp);
+        push @slim, $s if $s && length $s->{name};
+    }
+    return \@slim;
+}
+
+sub backup_select_item {
+    my ($o) = @_;
+    return { id => $o->{'item-id'} } if defined $o->{'item-id'} && length $o->{'item-id'};
+    die "backup --vault requires --rg\n" if length($o->{vault} // '') && !length($o->{rg} // '');
+    my $items = eval {
+        Azure::Recovery::Backup::collect_items(
+            token(), $o->{sub}, rg => $o->{rg}, vault => $o->{vault},
+        );
+    };
+    backup_stop($@) if $@;
+    if (length($o->{vm} // '')) {
+        $items = [ grep { Azure::Recovery::Backup::item_matches_vm($_, $o->{vm}) } @$items ];
+    } elsif (length($o->{item} // '')) {
+        my $want = lc $o->{item};
+        $items = [ grep {
+            lc($_->{name} // '') eq $want
+                || lc(($_->{properties} // {})->{friendlyName} // '') eq $want
+        } @$items ];
+    } else {
+        die "backup needs --vm, --item, or --item-id\n";
+    }
+    die "backup matched " . scalar(@$items) . " protected items\n" unless @$items == 1;
+    return $items->[0];
+}
+
+sub backup_items {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s vault=s vm=s full)],
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    local $Azure::Recovery::Backup::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Backup::API, $o->{'api-version'});
+    die "backup items --vault requires --rg\n"
+        if length($o->{vault} // '') && !length($o->{rg} // '');
+    my $items = eval {
+        Azure::Recovery::Backup::collect_items(
+            token(), $o->{sub}, rg => $o->{rg}, vault => $o->{vault},
+        );
+    };
+    backup_stop($@) if $@;
+    if (length($o->{vm} // '')) {
+        $items = [ grep { Azure::Recovery::Backup::item_matches_vm($_, $o->{vm}) } @$items ];
+    }
+    if ($o->{full}) {
+        out_json($items);
+        return;
+    }
+    out_json([ map { Azure::Recovery::Backup::slim_item($_) } @$items ]);
+}
+
+sub backup_points {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s vault=s vm=s item=s item-id=s full)],
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    local $Azure::Recovery::Backup::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Backup::API, $o->{'api-version'});
+    my $item = backup_select_item($o);
+    my $pts = eval { Azure::Recovery::Backup::list_points(token(), $item->{id}) };
+    backup_stop($@) if $@;
+    if ($o->{full}) {
+        out_json($pts);
+        return;
+    }
+    out_json([ map { Azure::Recovery::Backup::slim_point($_) } @{ $pts // [] } ]);
+}
+
+sub backup_trigger {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s vault=s vm=s item=s item-id=s timeout=i interval=i)],
+        init     => { timeout => 3600, interval => 30 },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    local $Azure::Recovery::Backup::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Backup::API, $o->{'api-version'});
+    my $item_id = $o->{'item-id'} // '';
+    if (Azure::Cost::dry_run()) {
+        die "backup trigger --dry-run needs --item-id so it does not call Azure\n"
+            unless length $item_id;
+        out_json(Azure::Cost::quote_change(
+            section => 'rest',
+            action  => 'post',
+            name    => Azure::Recovery::Backup::trigger_url($item_id),
+            detail  => { objectType => 'IaasVMBackupRequest' },
+        ));
+        return;
+    }
+    unless (Azure::Http::write_allowed()) {
+        die "backup trigger requires writes: use  azcli --rw backup trigger ...\n";
+    }
+    if (!length $item_id) {
+        my $item = backup_select_item($o);
+        $item_id = $item->{id} // '';
+    }
+    die "backup trigger needs --vm, --item, or --item-id\n" unless length $item_id;
+
+    my $tok = token();
+    my $vm = $o->{vm} // '';
+    my ($vm_rg, $disks, $before_snaps) = ('', [], []);
+    if (length $vm) {
+        ($vm_rg, $disks) = backup_vm_disks($tok, $o->{sub}, $vm);
+        $before_snaps = backup_snap_names($tok, $o->{sub}, $vm, $disks);
+    }
+    my $before_pts = eval { backup_point_names($tok, $item_id) };
+    backup_stop($@) if $@;
+    my %before_pt = map { $_ => 1 } @$before_pts;
+
+    my $job = eval {
+        Azure::Recovery::Backup::trigger(
+            $tok, $item_id, timeout => $o->{timeout}, interval => $o->{interval},
+        );
+    };
+    backup_stop($@) if $@;
+
+    my $deadline = time() + $o->{timeout};
+    my ($new_pts, $new_snaps) = ([], []);
+    while (1) {
+        my $slim = eval { backup_points_slim($tok, $item_id) };
+        backup_stop($@) if $@;
+        my @fresh = grep { !$before_pt{ $_->{name} } } @$slim;
+        $new_pts = [ map { $_->{name} } @fresh ];
+        my $both = grep { Azure::Recovery::Backup::point_has_both($_) } @fresh;
+        if (length $vm) {
+            $new_snaps = eval { backup_snap_names($tok, $o->{sub}, $vm, $disks) };
+            backup_stop($@) if $@;
+            $new_snaps = Azure::Recovery::Backup::added_names($before_snaps, $new_snaps);
+        }
+        # The instant-restore snapshot and the vault copy are tiers on the new
+        # recovery point. A new Compute snapshot is recorded when Azure emits one.
+        last if $both;
+        if (time() >= $deadline) {
+            warn "backup trigger timed out waiting for a new recovery point with both an instant-restore tier and a vault tier\n";
+            out_json({
+                ok => \0,
+                itemId => $item_id,
+                recoveryPoints => $new_pts,
+                snapshots => $new_snaps,
+            });
+            exit 1;
+        }
+        sleep $o->{interval} if $o->{interval} > 0;
+    }
+    out_json({
+        ok => \1,
+        itemId => $item_id,
+        vmResourceGroup => $vm_rg,
+        recoveryPoints => $new_pts,
+        snapshots => $new_snaps,
+        job => $job,
+    });
+}
+
+sub cmd_backup {
+    my $subcmd = shift @_ // '';
+    if ($subcmd eq 'items')   { return backup_items(@_); }
+    if ($subcmd eq 'points')  { return backup_points(@_); }
+    if ($subcmd eq 'trigger') { return backup_trigger(@_); }
+    die "usage: azcli backup items|points|trigger ...\n";
+}
+
 sub cmd_asr {
     my $subcmd = shift @_ // '';
     if ($subcmd eq 'status') { return asr_status(@_); }
@@ -1264,6 +1503,43 @@ sub nic_get {
 # ---------------------------------------------------------------------------
 # VM nics / wait / power
 # ---------------------------------------------------------------------------
+
+sub cmd_inventory {
+    my $subcmd = shift @_ // '';
+    if ($subcmd eq 'https') {
+        return inventory_https(@_);
+    }
+    die "usage: azcli inventory https [--sub ID] [--format json|text]\n";
+}
+
+sub inventory_https {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s format=s)],
+        init     => { format => 'json' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my $format = lc($o->{format} // 'json');
+    unless ($format =~ /^(json|text)$/) {
+        die "invalid --format '$format' (json|text)\n";
+    }
+    my $pin = $o->{'api-version'};
+    local $Azure::Storage::Account::API = Azure::Opts::api_pin($Azure::Storage::Account::API, $pin);
+    local $Azure::Network::VNet::API = Azure::Opts::api_pin($Azure::Network::VNet::API, $pin);
+    local $Azure::Network::Read::API = Azure::Opts::api_pin($Azure::Network::Read::API, $pin);
+    local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $pin);
+    local $Azure::Network::NIC::API = Azure::Opts::api_pin($Azure::Network::NIC::API, $pin);
+    my $report = eval { Azure::Inventory::Https::walk(token(), $o->{sub}) };
+    if ($@) {
+        warn "inventory https failed: $@";
+        exit 1;
+    }
+    if ($format eq 'text') {
+        print Azure::Inventory::Https::format_text($report);
+        return;
+    }
+    out_json($report);
+}
 
 sub vm_resources {
     my $o = opts(\@_,
