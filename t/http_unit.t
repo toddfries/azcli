@@ -22,6 +22,7 @@ use lib "$FindBin::Bin/../lib";
 use Test::More;
 use Azure::Http;
 use HTTP::Date qw(time2str);
+use HTTP::Response;
 
 ok(Azure::Http::ua(), 'ua singleton');
 is(Azure::Http::ua(), Azure::Http::ua(), 'ua same object');
@@ -67,6 +68,69 @@ is(Azure::Http::ua(), Azure::Http::ua(), 'ua same object');
     my $one = Azure::Http::_async_headers($loc);
     is($one->{Location}, 'https://example.test/op', 'location kept under its own name');
     is($one->{'Azure-AsyncOperation'}, undef, 'async name is not the word Location');
+}
+
+# ExpiredAuthenticationToken refreshes once and retries with the new bearer.
+# The expiry body is not the error when refresh itself fails.
+{
+    my $expiry = '{"error":{"code":"ExpiredAuthenticationToken","message":"The access token expiry UTC time \'12/12/2026 5:19:00 AM\' is earlier than current UTC time \'12/12/2026 5:19:01 AM\'."}}';
+    my @auth;
+    my $reups = 0;
+    local $Azure::Http::SEND = sub {
+        my ($req) = @_;
+        my $got = $req->header('Authorization') // '';
+        push @auth, $got;
+        return HTTP::Response->new(401, 'Unauthorized', [], $expiry) if $got eq 'Bearer stale';
+        return HTTP::Response->new(200, 'OK', ['Content-Type' => 'application/json'], '{"ok":1}');
+    };
+    local $Azure::Http::REUP = sub { $reups++; return 'fresh' };
+    my $stderr = '';
+    open my $errfh, '>', \$stderr;
+    local *STDERR = $errfh;
+    my $data = Azure::Http::get_json('https://management.azure.com/x', 'stale');
+    is($data->{ok}, 1, 'expired token retries and returns the body');
+    is($reups, 1, 'one refresh');
+    is_deeply(\@auth, ['Bearer stale', 'Bearer fresh'], 'retry uses the new bearer');
+    my $again = Azure::Http::get_json('https://management.azure.com/x', 'stale');
+    is($again->{ok}, 1, 'later call uses the refreshed bearer');
+    is($reups, 1, 'cached bearer is not refreshed again');
+    is($auth[-1], 'Bearer fresh', 'later call does not send the stale bearer');
+    is($stderr, '', 'refresh is silent');
+}
+
+{
+    my $expiry = '{"error":{"code":"ExpiredAuthenticationToken"}}';
+    my $reups = 0;
+    local $Azure::Http::SEND = sub {
+        return HTTP::Response->new(401, 'Unauthorized', [], $expiry);
+    };
+    local $Azure::Http::REUP = sub { $reups++; die "token refresh failed. Run: azcli login\n" };
+    eval { Azure::Http::get_json('https://management.azure.com/x', 'stale-die') };
+    like($@, qr/^token refresh failed\. Run: azcli login/, 'refresh failure is the error');
+    unlike($@, qr/ExpiredAuthenticationToken/, 'expiry body is dropped when refresh fails');
+    is($reups, 1, 'failed refresh is not retried');
+}
+
+{
+    my $reups = 0;
+    local $Azure::Http::SEND = sub {
+        return HTTP::Response->new(401, 'Unauthorized', [], '{"error":{"code":"ExpiredAuthenticationToken"}}');
+    };
+    local $Azure::Http::REUP = sub { $reups++; return 'still-bad' };
+    eval { Azure::Http::get_json('https://management.azure.com/x', 'stale-again') };
+    like($@, qr/ExpiredAuthenticationToken/, 'a second expiry is reported');
+    is($reups, 1, 'only one refresh per request');
+}
+
+{
+    my $reups = 0;
+    local $Azure::Http::SEND = sub {
+        return HTTP::Response->new(403, 'Forbidden', [], '{"error":{"code":"AuthorizationFailed"}}');
+    };
+    local $Azure::Http::REUP = sub { $reups++; return 'nope' };
+    eval { Azure::Http::get_json('https://management.azure.com/x', 'denied') };
+    like($@, qr/AuthorizationFailed/, 'permission failure stays a permission failure');
+    is($reups, 0, 'permission failure does not refresh');
 }
 
 done_testing();

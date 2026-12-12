@@ -208,16 +208,61 @@ sub _num {
     return sprintf('%.2f', $v);
 }
 
-# One disk occupies this many columns: r/s w/s rB/s wB/s.
+# Five-character column. Plain through 99999, then k=1000, M=1e6, G=1e9, T=1e12.
+sub _fit5 {
+    my ($v) = @_;
+    return sprintf('%5s', '-') unless defined $v && $v ne '';
+    my $neg = $v < 0 ? 1 : 0;
+    $v = abs($v);
+    my $room = 5 - $neg;
+    my @scale = (
+        [1, ''], [1e3, 'k'], [1e6, 'M'], [1e9, 'G'], [1e12, 'T'],
+    );
+    for my $i (0 .. $#scale) {
+        my ($div, $suf) = @{ $scale[$i] };
+        my $body = $room - length($suf);
+        next if $body < 1;
+        my $text = _fit_sig($v / $div, $body, $i > 0 && $i < $#scale);
+        if (defined $text) {
+            $text .= $suf;
+            $text = '-' . $text if $neg;
+            return sprintf('%5s', $text);
+        }
+    }
+    return sprintf('%5s', ($neg ? '-' : '') . ('#' x $room));
+}
+
+sub _fit_sig {
+    my ($x, $body, $bump) = @_;
+    return undef if $body < 1 || $x < 0;
+    my $whole = sprintf('%.0f', $x);
+    if (abs($x - $whole) < 1e-6) {
+        return undef if length($whole) > $body;
+        return undef if $bump && $whole >= 1000;
+        return $whole;
+    }
+    my $max_d = $body - 1;
+    $max_d = 2 if $max_d > 2;
+    for (my $d = $max_d; $d >= 1; $d--) {
+        my $s = sprintf('%.*f', $d, $x);
+        next if length($s) > $body;
+        next if $bump && $s >= 1000;
+        next if $x >= 0.005 && $s == 0;
+        return $s;
+    }
+    return undef if length($whole) > $body;
+    return undef if $bump && $whole >= 1000;
+    return undef if $x >= 0.5 && $whole == 0;
+    return $whole;
+}
+
+# One disk is four 5-character columns: r/s w/s rB/s wB/s.
 sub _disk_cells {
     my ($sample) = @_;
     $sample //= {};
-    return sprintf('%4s %4s %5s %5s',
-        _num($sample->{readOperations}),
-        _num($sample->{writeOperations}),
-        _num($sample->{readBytes}),
-        _num($sample->{writeBytes}),
-    );
+    return join(' ', map { _fit5($sample->{$_}) } qw(
+        readOperations writeOperations readBytes writeBytes
+    ));
 }
 
 sub _center {
@@ -242,6 +287,7 @@ sub format_diskio_legend {
         "w/s   write operations/sec\n",
         "rB/s  read bytes/sec\n",
         "wB/s  write bytes/sec\n",
+        "scale k=1000 M=1e6 G=1e9 T=1e12, each column 5\n",
         "\n",
         "Disk Key\n",
     );
@@ -255,7 +301,7 @@ sub format_diskio_legend {
         push @lines, "$n $name\n";
         my $cells = _disk_cells({});
         push @nums, _center($n, length($cells));
-        push @heads, sprintf('%4s %4s %5s %5s', 'r/s', 'w/s', 'rB/s', 'wB/s');
+        push @heads, sprintf('%5s %5s %5s %5s', 'r/s', 'w/s', 'rB/s', 'wB/s');
     }
     push @lines, "\nDisks:\n";
     push @lines, join('  ', @nums) . "\n" if @nums;

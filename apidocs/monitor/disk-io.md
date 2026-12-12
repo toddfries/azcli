@@ -13,5 +13,6 @@ azcli vm diskio [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
 azcli vm vmstat [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
 # Omit MINUTES to print once. MINUTES repeats every N minutes. GET only.
 # diskio text: disk key once, then one line of r/s w/s rB/s wB/s per disk.
+# each of those four columns is 5 characters. Past 99999: k=1000 M=1e6 G=1e9 T=1e12.
 src: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/supported-metrics/microsoft-compute-disks-metrics
 src: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/supported-metrics/microsoft-compute-virtualmachines-metrics

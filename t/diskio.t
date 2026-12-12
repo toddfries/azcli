@@ -129,6 +129,30 @@ like($text, qr/^2 data0$/m, 'disk key numbers the data disk');
 my $line = Azure::Monitor::Metrics::format_diskio_line($report);
 is(scalar(() = $line =~ /\n/g), 1, 'disk values share one line');
 like($line, qr/2\s+4\s+20\s+40\s+5\s+6\s+50\s+60/, 'both disks are on that line');
+like($text, qr/scale k=1000 M=1e6 G=1e9 T=1e12, each column 5/, 'legend names the scale');
+
+is(Azure::Monitor::Metrics::_fit5(undef), '    -', 'missing value is five characters');
+is(Azure::Monitor::Metrics::_fit5(0), '    0', 'zero stays plain');
+is(Azure::Monitor::Metrics::_fit5(12.5), '12.50', 'fraction keeps two decimals');
+is(Azure::Monitor::Metrics::_fit5(99999), '99999', 'five digits stay plain');
+is(Azure::Monitor::Metrics::_fit5(100000), ' 100k', 'six digits become thousands');
+is(Azure::Monitor::Metrics::_fit5(156988), ' 157k', 'byte rate scales to k');
+is(Azure::Monitor::Metrics::_fit5(350546), ' 351k', 'rounded thousands');
+is(Azure::Monitor::Metrics::_fit5(1_569_880), '1.57M', 'millions use M');
+is(Azure::Monitor::Metrics::_fit5(999500), '1.00M', '1000k bumps to M');
+is(length(Azure::Monitor::Metrics::_fit5(1e20)), 5, 'huge value stays five characters');
+
+my $wide = Azure::Monitor::Metrics::_disk_cells({
+    readOperations => 614,
+    writeOperations => 497,
+    readBytes => 156988,
+    writeBytes => 12.5,
+});
+my $head = sprintf('%5s %5s %5s %5s', 'r/s', 'w/s', 'rB/s', 'wB/s');
+is($wide, '  614   497  157k 12.50', 'scaled disk cells');
+is(length($wide), length($head), 'header width matches a scaled disk');
+is(length(Azure::Monitor::Metrics::_disk_cells({})), length($head),
+    'empty disk matches the header');
 
 my $cpu = { value => [ _series($Azure::Monitor::Metrics::CPU, [$t2, 12.5]) ] };
 my $mem = { value => [ _series($Azure::Monitor::Metrics::MEM, [$t2, 4096]) ] };

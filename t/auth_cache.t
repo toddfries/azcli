@@ -70,4 +70,71 @@ my $path = "$dir/tokens.json";
     ok(!defined $r, 'try_refresh fails soft on bad token');
 }
 
+# A still-valid cache is reused. reup mints a new bearer anyway.
+{
+    my $cfg = {
+        tenant_id  => '00000000-0000-0000-0000-000000000000',
+        client_id  => '00000000-0000-0000-0000-000000000000',
+        scope      => 'https://management.azure.com/user_impersonation offline_access',
+        token_path => $path,
+    };
+    Azure::Auth::save_cache($path, {
+        access_token => 'old',
+        refresh_token => 'ref',
+        expires_at => time() + 3600,
+        mode => 'device',
+    });
+    is(Azure::Auth::get_access_token(config => $cfg), 'old', 'valid cache is reused');
+    no warnings 'redefine';
+    local *Azure::Auth::try_refresh = sub {
+        return { access_token => 'new', expires_at => time() + 3600, mode => 'device' };
+    };
+    is(Azure::Auth::reup_access_token(config => $cfg), 'new', 'reup ignores a still-valid access token');
+    is(Azure::Auth::get_access_token(config => $cfg), 'old', 'plain get still uses the cache');
+}
+
+{
+    my $cfg = {
+        tenant_id  => '00000000-0000-0000-0000-000000000000',
+        client_id  => '00000000-0000-0000-0000-000000000000',
+        scope      => 'https://management.azure.com/user_impersonation offline_access',
+        token_path => $path,
+    };
+    Azure::Auth::save_cache($path, {
+        access_token => 'old',
+        expires_at => time() + 3600,
+        mode => 'device',
+    });
+    eval { Azure::Auth::reup_access_token(config => $cfg) };
+    like($@, qr/token refresh failed/, 'reup fails when refresh cannot run');
+}
+
+{
+    my $cfg = {
+        tenant_id  => '00000000-0000-0000-0000-000000000000',
+        client_id  => '00000000-0000-0000-0000-000000000000',
+        scope      => 'https://management.azure.com/.default',
+        token_path => $path,
+    };
+    Azure::Auth::save_cache($path, {
+        access_token => 'old-mi',
+        expires_at => time() + 3600,
+        mode => 'mi',
+    });
+    no warnings 'redefine';
+    local *Azure::Auth::login_mi = sub { return ({ access_token => 'from-imds' }, undef) };
+    is(Azure::Auth::reup_access_token(config => $cfg), 'from-imds', 'mi reup reads IMDS again');
+    local *Azure::Auth::login_mi = sub { return (undef, 'IMDS down') };
+    eval { Azure::Auth::reup_access_token(config => $cfg) };
+    like($@, qr/managed identity token refresh failed: IMDS down/, 'mi reup failure is the error');
+}
+
+{
+    no warnings 'redefine';
+    local *Azure::Auth::reup_access_token = sub { return 'arm' };
+    local *Azure::Auth::reup_scoped_token = sub { return 'blob' };
+    is(Azure::Auth::reup_for_url('https://management.azure.com/subscriptions/x'), 'arm', 'ARM URL refreshes the ARM token');
+    is(Azure::Auth::reup_for_url('https://acct.blob.core.windows.net/c/b'), 'blob', 'blob URL refreshes the storage token');
+}
+
 done_testing();

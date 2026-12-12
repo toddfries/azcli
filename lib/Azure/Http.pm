@@ -21,6 +21,7 @@ use JSON qw(decode_json encode_json);
 use Carp qw(croak);
 use HTTP::Date ();
 use Azure;
+use Azure::Auth;
 
 our $VERSION = $Azure::VERSION;
 
@@ -28,6 +29,15 @@ our $VERSION = $Azure::VERSION;
 our $ALLOW_WRITE = 0;
 
 my $UA;
+
+# Test hook: sub { my ($req) = @_; return HTTP::Response }.
+our $SEND;
+
+# Test hook: sub { my ($url) = @_; return $bearer }. Default refreshes the cache.
+our $REUP;
+
+# Bearer we already replaced in this process, so the next call skips the 401.
+my %BEARER;
 
 sub ua {
     $UA ||= LWP::UserAgent->new(
@@ -94,6 +104,42 @@ sub _async_headers {
     return \%hdr;
 }
 
+sub _current_bearer {
+    my ($token) = @_;
+    my %seen;
+    while (defined $token && defined $BEARER{$token} && !$seen{$token}++) {
+        $token = $BEARER{$token};
+    }
+    return $token;
+}
+
+sub _apply_bearer {
+    my ($req, $token) = @_;
+    $token = _current_bearer($token);
+    $req->header(Authorization => "Bearer $token") if defined $token && length $token;
+    return $token;
+}
+
+sub _expired_token {
+    my ($res) = @_;
+    return 0 if !defined $res || $res->is_success;
+    my $body = $res->decoded_content // '';
+    return $body =~ /ExpiredAuthenticationToken/ ? 1 : 0;
+}
+
+# Refresh once. The Auth error is the failure; the expiry body is not.
+sub _reup_bearer {
+    my ($url) = @_;
+    my $fresh = eval { $REUP ? $REUP->($url) : Azure::Auth::reup_for_url($url) };
+    if ($@) {
+        my $err = $@;
+        $err =~ s/\s+\z//;
+        croak "$err\n";
+    }
+    croak "token refresh failed\n" unless defined $fresh && length $fresh;
+    return $fresh;
+}
+
 sub request {
     my (%arg) = @_;
     my $method  = uc($arg{method} // 'GET');
@@ -108,7 +154,7 @@ sub request {
     _assert_method_allowed($method, $url, $arg{read_query});
 
     my $req = HTTP::Request->new($method, $url);
-    $req->header(Authorization => "Bearer $token") if defined $token && length $token;
+    $token = _apply_bearer($req, $token) if defined $token && length $token;
     $req->header(Accept => 'application/json');
     while (my ($k, $v) = each %$headers) {
         $req->header($k => $v);
@@ -119,14 +165,25 @@ sub request {
         $req->header('Content-Type' => 'application/json') unless $req->header('Content-Type');
     }
 
+
     my $tries = 0;
+    my $reupped = 0;
     while (1) {
         $tries++;
-        my $res = ua()->request($req);
+        my $res = $SEND ? $SEND->($req) : ua()->request($req);
         if ($res->code == 429 || $res->code == 503) {
             my $wait = retry_wait_seconds(scalar $res->header('Retry-After'), $tries, time);
             last if $tries > 5;
             sleep $wait;
+            next;
+        }
+        if (!$reupped && _expired_token($res) && defined $token && length $token) {
+            $reupped = 1;
+            my $fresh = _reup_bearer($url);
+            $BEARER{$token} = $fresh;
+            $token = $fresh;
+            _apply_bearer($req, $token);
+            $tries--;
             next;
         }
         unless ($res->is_success || $accept{$res->code}) {

@@ -39,7 +39,8 @@ Storage public endpoints have a hostname and port 443 and an empty address. Priv
 `azcli backup items|points` lists Recovery Services protected items and recovery points (API 2023-04-01).
 `azcli --rw backup trigger` starts one IaasVMBackupRequest. A 403 stops. It waits for a new recovery point with both an instant-restore tier and a vault tier.
 `azcli --rw backup trigger --until snapshot` returns when the Take Snapshot task has completed and a new recovery point has an instant-restore tier. The vault copy continues after the command returns. `--until vault` remains the default.
-`azcli vm diskio` prints once: a disk key, then one line of read and write operations and bytes per disk. `azcli vm diskio 1` repeats that line every minute. `azcli vm vmstat` does the same for Percentage CPU, available memory, and the summed disk counters.
+An HTTP response with ExpiredAuthenticationToken refreshes the cached bearer once and retries that call. Success is silent. The command exits when the refresh fails.
+`azcli vm diskio` prints once: a disk key, then one line of read and write operations and bytes per disk. Each of those four columns is 5 characters; values past 99999 scale as k=1000, M=1e6, G=1e9, T=1e12. `azcli vm diskio 1` repeats that line every minute. `azcli vm vmstat` does the same for Percentage CPU, available memory, and the summed disk counters.
 Tenant resource names stay in gitignored `local/`.
 
 ## 2026-12-03 distribution

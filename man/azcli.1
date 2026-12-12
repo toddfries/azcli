@@ -286,6 +286,11 @@ Deletes the token cache file.
 .Ss token
 Prints a raw access token
 .Pq refreshes if needed .
+A call that Azure rejects with
+.Li ExpiredAuthenticationToken
+refreshes that token and retries once.
+Nothing is printed when the refresh works.
+The command exits when the refresh fails.
 Useful for
 .Li curl -H \&"Authorization: Bearer ...\&" .
 .Ss subs
@@ -403,6 +408,15 @@ Text prints a disk key, then one line whose columns are
 and
 .Li wB/s
 for each disk.
+Each column is five characters.
+A value past 99999 is scaled by thousands
+.Li (k) ,
+millions
+.Li (M) ,
+billions
+.Li (G) ,
+or trillions
+.Li (T) .
 The counters are Azure Monitor disk metrics at grain
 .Li PT1M .
 .Ss vm vmstat

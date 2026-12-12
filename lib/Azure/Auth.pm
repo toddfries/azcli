@@ -295,12 +295,14 @@ sub login_client_credentials {
 
 # Return a cached token, refresh it, or ask for azcli login.
 # mode mi has no refresh token; an expired cache is read again from IMDS.
+# force skips a still-valid access token. Azure can reject that bearer
+# (ExpiredAuthenticationToken) while expires_at still looks fine.
 sub get_access_token {
     my (%opt) = @_;
     my $cfg = $opt{config} // Azure::Config::load();
     my $cache = load_cache($cfg->{token_path});
 
-    if (_still_valid($cache)) {
+    if (!$opt{force} && _still_valid($cache)) {
         return $cache->{access_token};
     }
 
@@ -318,7 +320,15 @@ sub get_access_token {
         return $refreshed->{access_token};
     }
 
+    croak "token refresh failed. Run: azcli login\n" if $opt{force};
     croak "No valid token. Run: azcli login\n";
+}
+
+# Ignore the cached access token and mint another one.
+sub reup_access_token {
+    my (%opt) = @_;
+    $opt{force} = 1;
+    return get_access_token(%opt);
 }
 
 # Subscription for commands that omit --sub.
@@ -349,7 +359,7 @@ sub get_scoped_token {
     my $cfg = $opt{config} // Azure::Config::load();
     my $cache = load_cache($cfg->{token_path}) || {};
     my $slot = $cache->{scopes}{$scope};
-    if ($slot && _still_valid($slot)) {
+    if (!$opt{force} && $slot && _still_valid($slot)) {
         return $slot->{access_token};
     }
 
@@ -412,6 +422,22 @@ sub get_scoped_token {
     }
     croak "No storage token. Run azcli login (the refresh token is reused for $scope), "
         . "or pass --account-key / AZCLI_STORAGE_KEY, or --sas.\n";
+}
+
+sub reup_scoped_token {
+    my (%opt) = @_;
+    $opt{force} = 1;
+    return get_scoped_token(%opt);
+}
+
+# ARM bearer, or a storage bearer when the URL is the blob data plane.
+sub reup_for_url {
+    my ($url) = @_;
+    $url //= '';
+    if ($url =~ m{\Ahttps://[^/?#]+\.core\.windows\.net(?:[/?#]|\z)}i) {
+        return reup_scoped_token(scope => $STORAGE_SCOPE);
+    }
+    return reup_access_token();
 }
 
 # System-assigned managed identity. No client_id query, no secret, no refresh token.
