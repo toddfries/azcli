@@ -104,6 +104,7 @@
 .Op Fl -sub Ar id
 .Op Fl -vm Ar name
 .Op Fl -item-id Ar id
+.Op Fl -until Ar snapshot|vault
 .Nm
 .Cm nic list
 .Nm
@@ -490,12 +491,22 @@ keeps the item whose friendly name, virtual machine id, or item name matches tha
 Lists recovery points for one protected item.
 .Ss backup trigger
 Starts one on-demand IaaS VM backup in the existing vault.
+That job takes a disk snapshot and then copies it into the vault.
+Both are tiers on the new recovery point.
+.Fl -until Ar snapshot
+returns when the job's Take Snapshot task has completed and a new recovery point
+carries an instant-restore tier
+.Pq InstantRP
+that is not marked Deleted.
+The vault copy continues after the command returns.
+.Fl -until Ar vault
+is the default.
 It waits until a new recovery point carries both an instant-restore tier
 .Pq InstantRP
 and a vault tier
 .Pq HardenedRP or VaultStandard .
 A tier marked Deleted does not count.
-A new disk snapshot is included in the result when Azure emits one.
+A new disk snapshot is included in the vault wait result when Azure emits one.
 A 403 or AuthorizationFailed stops the command.
 Backup Operator on the vault is assigned from outside the VM.
 .Fl -dry-run

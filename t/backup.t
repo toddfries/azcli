@@ -34,6 +34,14 @@ my $item = "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.RecoverySe
     my $trig = Azure::Recovery::Backup::trigger_url($item);
     like($trig, qr{/backup\?api-version=2023-04-01\z}, 'trigger URL');
     is(Azure::Recovery::Backup::backup_body()->{properties}{objectType}, 'IaasVMBackupRequest', 'backup body');
+    my $jobs = Azure::Recovery::Backup::jobs_url($sub, 'rg', 'vault');
+    like($jobs, qr{/vaults/vault/backupJobs\?api-version=2023-04-01\z}, 'jobs URL');
+    my $job_id = "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.RecoveryServices/vaults/vault/backupJobs/job1";
+    like(Azure::Recovery::Backup::job_url($job_id), qr{/backupJobs/job1\?api-version=2023-04-01\z}, 'job details URL');
+    is(Azure::Recovery::Backup::iso_utc(0), '1970-01-01T00:00:00Z', 'utc stamp');
+    my ($rg, $vault) = Azure::Recovery::Backup::vault_from_id($item);
+    is($rg, 'rg', 'vault group from item id');
+    is($vault, 'vault', 'vault name from item id');
 }
 
 {
@@ -133,6 +141,50 @@ my $item = "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.RecoverySe
     is_deeply(Azure::Recovery::Backup::added_names(['snap-a'], ['snap-a', 'snap-c']), ['snap-c'], 'new snapshot name');
 }
 
+sub _job {
+    my ($snap, $job_status, %extra) = @_;
+    $job_status //= 'InProgress';
+    my $props = {
+        status => $job_status,
+        operation => 'Backup',
+        entityFriendlyName => 'vm1',
+        startTime => '2026-12-12T01:47:40.8945472Z',
+        extendedInfo => {
+            tasksList => [
+                { taskId => 'Take Snapshot', status => $snap },
+                { taskId => 'Transfer data to vault', status => 'InProgress' },
+                { taskId => 'Validate Backup', status => 'NotStarted' },
+            ],
+        },
+    };
+    delete $props->{extendedInfo} if $extra{no_tasks};
+    return { properties => $props };
+}
+
+{
+    my $ready = _job('Completed');
+    my $point = { name => 'rp-new', tier => 'InstantRP:Valid' };
+    ok(Azure::Recovery::Backup::snapshot_ready($ready), 'snapshot task completed while transfer continues');
+    ok(Azure::Recovery::Backup::snapshot_window_ready($ready, [$point]), 'snapshot plus a live instant tier');
+    is(Azure::Recovery::Backup::slim_job($ready)->{transfer}, 'InProgress', 'vault transfer still running');
+    is(Azure::Recovery::Backup::slim_job($ready)->{validate}, 'NotStarted', 'validate has not started');
+    ok(!Azure::Recovery::Backup::snapshot_ready(_job('InProgress')), 'snapshot still running');
+    ok(!Azure::Recovery::Backup::snapshot_ready(_job('Failed')), 'failed snapshot task');
+    ok(Azure::Recovery::Backup::snapshot_failed(_job('Failed')), 'failed snapshot is a stop');
+    ok(!Azure::Recovery::Backup::snapshot_ready(_job('Completed', 'Failed')), 'failed job is not ready');
+    ok(Azure::Recovery::Backup::snapshot_failed(_job('InProgress', 'Cancelled')), 'cancelled job is a stop');
+    ok(Azure::Recovery::Backup::snapshot_ready(_job('CompletedWithWarnings')), 'snapshot completed with warnings');
+    ok(!Azure::Recovery::Backup::snapshot_ready(_job('Completed', 'InProgress', no_tasks => 1)), 'jobs list has no tasks');
+    ok(!Azure::Recovery::Backup::snapshot_window_ready($ready, []), 'snapshot done but no recovery point yet');
+    ok(!Azure::Recovery::Backup::snapshot_window_ready($ready, [{ tier => 'InstantRP:Deleted' }]), 'deleted instant tier does not open the window');
+    my $jobs = [
+        { properties => { operation => 'Backup', entityFriendlyName => 'vm1', startTime => '2026-12-12T01:00:00Z' }, name => 'old' },
+        { properties => { operation => 'Backup', entityFriendlyName => 'vm1', startTime => '2026-12-12T01:47:40.8945472Z' }, name => 'new' },
+        { properties => { operation => 'Backup', entityFriendlyName => 'vm10', startTime => '2026-12-12T01:50:00Z' }, name => 'other' },
+    ];
+    is(Azure::Recovery::Backup::pick_backup_job($jobs, vm => 'vm1', since => '2026-12-12T01:47:40Z')->{name}, 'new', 'picks the new backup for this VM');
+}
+
 my $bin = "$FindBin::Bin/../bin/azcli";
 
 sub run_cli {
@@ -155,6 +207,17 @@ sub run_cli {
     is($rc, 0, 'dry-run trigger does not need --rw');
     like($out, qr/IaasVMBackupRequest/, 'dry-run names the backup request');
     like($out, qr/protectedItems\/item1\/backup/, 'dry-run names the backup URL');
+    ($rc, $out) = run_cli('--dry-run', 'backup', 'trigger', '--sub', $sub, '--until', 'snapshot', '--item-id', $id);
+    is($rc, 0, 'dry-run snapshot wait does not call Azure');
+    like($out, qr/until.*snapshot|snapshot/, 'dry-run names the snapshot wait');
+    like($out, qr/IaasVMBackupRequest/, 'snapshot dry-run still names the backup request');
+}
+
+{
+    my ($rc, $out) = run_cli('backup', 'trigger', '--sub', $sub, '--until', 'later', '--vm', 'vm1');
+    isnt($rc, 0, 'unknown --until fails');
+    like($out, qr/invalid --until/, 'unknown --until names the legal values');
+    unlike($out, qr/backupProtectedItems/, 'unknown --until does not call Azure');
 }
 
 {

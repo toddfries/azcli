@@ -221,9 +221,11 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
                     (--vm VM | --item NAME | --item-id ARM_ID) [--full]
   azcli --rw backup trigger [--sub ID] [--rg RG] [--vault NAME]
                     (--vm VM | --item NAME | --item-id ARM_ID)
+                    [--until snapshot|vault]
                     [--timeout SECS] [--interval SECS]
-                    # one RSV backup job: a new recovery point and, with --vm,
-                    # a new instant-restore disk snapshot. 403 stops.
+                    # snapshot returns when the disk snapshot is done and the
+                    # new recovery point is visible. The vault copy continues.
+                    # vault (default) waits for both tiers. 403 stops.
 
   azcli rest --method GET|PUT|POST|PATCH|DELETE --url URL
              [--body JSON|-]     # non-GET requires --rw
@@ -1119,15 +1121,105 @@ sub backup_points {
     out_json([ map { Azure::Recovery::Backup::slim_point($_) } @{ $pts // [] } ]);
 }
 
+sub backup_friendly_name {
+    my ($o, $tok, $item, $item_id) = @_;
+    my $friendly = '';
+    if (ref $item eq 'HASH' && ref $item->{properties} eq 'HASH') {
+        $friendly = $item->{properties}{friendlyName} // '';
+    }
+    $friendly = $o->{vm} if !length $friendly && length($o->{vm} // '');
+    if (!length $friendly && length $item_id) {
+        my $full = eval { Azure::Recovery::Backup::get_item($tok, $item_id) };
+        backup_stop($@) if $@;
+        $friendly = ($full->{properties} // {})->{friendlyName} // '';
+    }
+    return $friendly;
+}
+
+# Post the backup, then return when Take Snapshot has finished and a new
+# recovery point has a live instant-restore tier. The vault copy keeps running.
+sub backup_trigger_snapshot {
+    my ($o, $tok, $item_id, $before_pt, $friendly) = @_;
+    my ($rg, $vault) = Azure::Recovery::Backup::vault_from_id($item_id);
+    my $since = Azure::Recovery::Backup::iso_utc(time() - 120);
+    eval {
+        Azure::Http::post_json(
+            Azure::Recovery::Backup::trigger_url($item_id),
+            $tok,
+            Azure::Recovery::Backup::backup_body(),
+        );
+        1;
+    };
+    backup_stop($@) if $@;
+
+    my $deadline = time() + $o->{timeout};
+    my ($detail, $fresh) = (undef, []);
+    while (1) {
+        my $listed = eval {
+            Azure::Recovery::Backup::list_jobs($tok, $o->{sub}, $rg, $vault);
+        };
+        backup_stop($@) if $@;
+        my $picked = Azure::Recovery::Backup::pick_backup_job(
+            $listed, vm => $friendly, since => $since,
+        );
+        $detail = undef;
+        if ($picked && length($picked->{id} // '')) {
+            $detail = eval { Azure::Recovery::Backup::get_job($tok, $picked->{id}) };
+            backup_stop($@) if $@;
+            if (Azure::Recovery::Backup::snapshot_failed($detail)) {
+                warn "backup snapshot failed\n";
+                out_json({
+                    ok => \0,
+                    until => 'snapshot',
+                    itemId => $item_id,
+                    recoveryPoints => $fresh,
+                    job => Azure::Recovery::Backup::slim_job($detail),
+                });
+                exit 1;
+            }
+        }
+        my $slim = eval { backup_points_slim($tok, $item_id) };
+        backup_stop($@) if $@;
+        $fresh = [
+            grep {
+                !$before_pt->{ $_->{name} }
+                    && Azure::Recovery::Backup::point_has_instant($_)
+            } @$slim
+        ];
+        last if Azure::Recovery::Backup::snapshot_window_ready($detail, $fresh);
+        if (time() >= $deadline) {
+            warn "backup trigger timed out waiting for the snapshot and the new recovery point\n";
+            out_json({
+                ok => \0,
+                until => 'snapshot',
+                itemId => $item_id,
+                recoveryPoints => $fresh,
+                job => Azure::Recovery::Backup::slim_job($detail),
+            });
+            exit 1;
+        }
+        sleep $o->{interval} if $o->{interval} > 0;
+    }
+    out_json({
+        ok => \1,
+        until => 'snapshot',
+        itemId => $item_id,
+        recoveryPoints => $fresh,
+        job => Azure::Recovery::Backup::slim_job($detail),
+    });
+}
+
 sub backup_trigger {
     my $o = opts(\@_,
-        spec     => [qw(sub=s rg=s vault=s vm=s item=s item-id=s timeout=i interval=i)],
-        init     => { timeout => 3600, interval => 30 },
+        spec     => [qw(sub=s rg=s vault=s vm=s item=s item-id=s until=s timeout=i interval=i)],
+        init     => { timeout => 3600, interval => 30, until => 'vault' },
         need     => ['sub'],
         defaults => { sub => default_sub() },
     );
     local $Azure::Recovery::Backup::API = Azure::Opts::api_pin(
         $Azure::Recovery::Backup::API, $o->{'api-version'});
+    my $until = lc($o->{until} // 'vault');
+    die "invalid --until '$until' (snapshot|vault)\n" unless $until =~ /^(snapshot|vault)$/;
     my $item_id = $o->{'item-id'} // '';
     if (Azure::Cost::dry_run()) {
         die "backup trigger --dry-run needs --item-id so it does not call Azure\n"
@@ -1136,15 +1228,16 @@ sub backup_trigger {
             section => 'rest',
             action  => 'post',
             name    => Azure::Recovery::Backup::trigger_url($item_id),
-            detail  => { objectType => 'IaasVMBackupRequest' },
+            detail  => { objectType => 'IaasVMBackupRequest', until => $until },
         ));
         return;
     }
     unless (Azure::Http::write_allowed()) {
         die "backup trigger requires writes: use  azcli --rw backup trigger ...\n";
     }
+    my $item;
     if (!length $item_id) {
-        my $item = backup_select_item($o);
+        $item = backup_select_item($o);
         $item_id = $item->{id} // '';
     }
     die "backup trigger needs --vm, --item, or --item-id\n" unless length $item_id;
@@ -1152,13 +1245,20 @@ sub backup_trigger {
     my $tok = token();
     my $vm = $o->{vm} // '';
     my ($vm_rg, $disks, $before_snaps) = ('', [], []);
-    if (length $vm) {
+    if ($until eq 'vault' && length $vm) {
         ($vm_rg, $disks) = backup_vm_disks($tok, $o->{sub}, $vm);
         $before_snaps = backup_snap_names($tok, $o->{sub}, $vm, $disks);
     }
     my $before_pts = eval { backup_point_names($tok, $item_id) };
     backup_stop($@) if $@;
     my %before_pt = map { $_ => 1 } @$before_pts;
+
+    if ($until eq 'snapshot') {
+        my $friendly = backup_friendly_name($o, $tok, $item, $item_id);
+        die "backup trigger --until snapshot needs a protected item friendly name\n"
+            unless length $friendly;
+        return backup_trigger_snapshot($o, $tok, $item_id, \%before_pt, $friendly);
+    }
 
     my $job = eval {
         Azure::Recovery::Backup::trigger(

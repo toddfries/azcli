@@ -12,9 +12,13 @@ body: {"properties":{"objectType":"IaasVMBackupRequest"}}
 # cli
 azcli backup items [--sub ID] [--rg RG] [--vault NAME] [--vm VM]
 azcli backup points [--sub ID] (--vm VM | --item NAME | --item-id ARM_ID)
-azcli --rw backup trigger [--sub ID] (--vm VM | --item NAME | --item-id ARM_ID)
-# instant restore snapshots are Microsoft.Compute/snapshots from the same job
-# list them with: azcli snapshot list
+azcli --rw backup trigger [--sub ID] (--vm VM | --item NAME | --item-id ARM_ID) [--until snapshot|vault]
+# jobs list omits tasksList. Job details GET has it.
+# GET .../vaults/{vault}/backupJobs/{job}?api-version={api}
+# tasks: Take Snapshot, Transfer data to vault, Validate Backup
+# --until snapshot returns when Take Snapshot is Completed and a new
+# recovery point has InstantRP not Deleted. The vault transfer continues.
+# --until vault (default) waits for InstantRP and HardenedRP or VaultStandard.
 # READ-ONLY except trigger (POST, needs --rw). 403 / AuthorizationFailed stops.
 # dry-run needs --item-id and does not call Azure
 src: https://learn.microsoft.com/en-us/rest/api/backup/protected-items/list

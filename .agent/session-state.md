@@ -38,6 +38,7 @@ Storage public endpoints have a hostname and port 443 and an empty address. Priv
 `azcli login --mode mi` reads the system-assigned identity from IMDS and stores no refresh token.
 `azcli backup items|points` lists Recovery Services protected items and recovery points (API 2023-04-01).
 `azcli --rw backup trigger` starts one IaasVMBackupRequest. A 403 stops. It waits for a new recovery point with both an instant-restore tier and a vault tier.
+`azcli --rw backup trigger --until snapshot` returns when the Take Snapshot task has completed and a new recovery point has an instant-restore tier. The vault copy continues after the command returns. `--until vault` remains the default.
 Tenant resource names stay in gitignored `local/`.
 
 ## 2026-12-03 distribution

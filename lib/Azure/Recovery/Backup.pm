@@ -62,6 +62,43 @@ sub trigger_url {
     return Azure::Arm::id_url(_strip_query($item_id) . '/backup', $api);
 }
 
+sub jobs_url {
+    my ($sub, $rg, $vault, $api) = @_;
+    $api //= $API;
+    return _vault($sub, $rg, $vault) . '/backupJobs?api-version=' . Azure::Arm::seg($api);
+}
+
+sub job_url {
+    my ($job_id, $api) = @_;
+    $api //= $API;
+    return Azure::Arm::id_url(_strip_query($job_id), $api);
+}
+
+# Resource group and vault name from a protected-item or job id.
+sub vault_from_id {
+    my ($id) = @_;
+    croak "vault id required" unless defined $id && length $id;
+    my ($rg, $vault) = $id =~ m{/resourceGroups/([^/]+)/providers/Microsoft\.RecoveryServices/vaults/([^/]+)/}i;
+    croak "vault id required" unless defined $rg && length $rg && defined $vault && length $vault;
+    return ($rg, $vault);
+}
+
+sub iso_utc {
+    my ($epoch) = @_;
+    $epoch = time unless defined $epoch;
+    my @t = gmtime($epoch);
+    return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ',
+        $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+}
+
+# Second resolution, so a fractional start time compares with a whole-second bound.
+sub time_key {
+    my ($t) = @_;
+    return '' unless defined $t && length $t;
+    return $1 if $t =~ /\A(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})/;
+    return '';
+}
+
 sub backup_body {
     return {
         properties => {
@@ -120,6 +157,119 @@ sub collect_items {
 sub list_points {
     my ($token, $item_id) = @_;
     return Azure::Http::get_all_pages(points_url($item_id), $token);
+}
+
+sub get_item {
+    my ($token, $item_id) = @_;
+    return Azure::Http::get_json(Azure::Arm::id_url(_strip_query($item_id), $API), $token);
+}
+
+sub list_jobs {
+    my ($token, $sub, $rg, $vault) = @_;
+    my $got = Azure::Http::get_all_pages(jobs_url($sub, $rg, $vault), $token);
+    return $got if ref $got eq 'ARRAY';
+    return [];
+}
+
+sub get_job {
+    my ($token, $job_id) = @_;
+    return Azure::Http::get_json(job_url($job_id), $token);
+}
+
+# Newest Backup job for this VM that started at or after $since.
+# $since and startTime are compared at whole-second resolution.
+sub pick_backup_job {
+    my ($jobs, %o) = @_;
+    my $vm = $o{vm} // '';
+    my $since = time_key($o{since});
+    my ($best, $best_t);
+    for my $job (@{ $jobs // [] }) {
+        next unless ref $job eq 'HASH';
+        my $p = ref $job->{properties} eq 'HASH' ? $job->{properties} : {};
+        next unless ($p->{operation} // '') eq 'Backup';
+        if (length $vm) {
+            next unless lc($p->{entityFriendlyName} // '') eq lc($vm);
+        }
+        my $start = time_key($p->{startTime});
+        next if length $since && (!length $start || $start lt $since);
+        if (!defined $best || $start gt $best_t) {
+            $best = $job;
+            $best_t = $start;
+        }
+    }
+    return $best;
+}
+
+sub task_status {
+    my ($job, $task_id) = @_;
+    return '' unless ref $job eq 'HASH' && defined $task_id && length $task_id;
+    my $p = ref $job->{properties} eq 'HASH' ? $job->{properties} : {};
+    my $ext = ref $p->{extendedInfo} eq 'HASH' ? $p->{extendedInfo} : {};
+    my $tasks = ref $ext->{tasksList} eq 'ARRAY' ? $ext->{tasksList} : [];
+    for my $task (@$tasks) {
+        next unless ref $task eq 'HASH';
+        next unless ($task->{taskId} // '') eq $task_id;
+        return $task->{status} // '';
+    }
+    return '';
+}
+
+sub _closed_status {
+    my ($status) = @_;
+    return defined $status && $status =~ /^(Failed|Cancelled|Canceled)$/i ? 1 : 0;
+}
+
+# Take Snapshot has finished and the job itself has not failed.
+# A jobs-list row has no tasksList, so it is not ready. The job-details GET is.
+sub snapshot_ready {
+    my ($job) = @_;
+    return 0 unless ref $job eq 'HASH';
+    my $p = ref $job->{properties} eq 'HASH' ? $job->{properties} : {};
+    return 0 if _closed_status($p->{status});
+    my $snap = task_status($job, 'Take Snapshot');
+    return 0 if _closed_status($snap);
+    return ($snap eq 'Completed' || $snap eq 'CompletedWithWarnings') ? 1 : 0;
+}
+
+sub snapshot_failed {
+    my ($job) = @_;
+    return 0 unless ref $job eq 'HASH';
+    my $p = ref $job->{properties} eq 'HASH' ? $job->{properties} : {};
+    return 1 if _closed_status($p->{status});
+    return 1 if _closed_status(task_status($job, 'Take Snapshot'));
+    return 0;
+}
+
+sub point_has_instant {
+    my ($point) = @_;
+    return 0 unless ref $point eq 'HASH';
+    my $tier = $point->{tier};
+    if (!defined $tier || !length $tier) {
+        my $slim = slim_point($point);
+        $tier = $slim->{tier} // '' if $slim;
+    }
+    return ($tier // '') =~ /InstantRP:(?!Deleted\b)/ ? 1 : 0;
+}
+
+# Snapshot task is done and one of these points still has a live instant tier.
+sub snapshot_window_ready {
+    my ($job, $points) = @_;
+    return 0 unless snapshot_ready($job);
+    for my $point (@{ $points // [] }) {
+        return 1 if point_has_instant($point);
+    }
+    return 0;
+}
+
+sub slim_job {
+    my ($job) = @_;
+    my $p = ref $job eq 'HASH' && ref $job->{properties} eq 'HASH' ? $job->{properties} : {};
+    return {
+        status   => $p->{status} // '',
+        snapshot => task_status($job, 'Take Snapshot'),
+        transfer => task_status($job, 'Transfer data to vault'),
+        validate => task_status($job, 'Validate Backup'),
+    };
 }
 
 sub trigger {

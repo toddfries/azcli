@@ -46,6 +46,7 @@ sub run_cli {
     unlike($out, qr/asr-mac-drill/, 'help does not mention the removed drill script');
     like($out, qr/auto\|pkce\|device\|sp\|mi/, 'help login modes');
     like($out, qr/backup items/, 'help mentions backup items');
+    like($out, qr/--until snapshot\|vault/, 'help mentions backup until');
     unlike($out, qr/device\|az\|sp/, 'help does not offer mode az');
     like($out, qr/shutdown/, 'help mentions shutdown');
     like($out, qr/vm restorepoint/, 'help mentions vm restorepoint');
