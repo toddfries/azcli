@@ -9,8 +9,9 @@ vm: GET {vmId}/providers/microsoft.insights/metrics
 names: Percentage CPU, Available Memory Bytes
 # a null average is the minute still open. Keep defined averages only.
 # cli
-azcli vm diskio MINUTES [--sub ID] [--rg RG] --name VM [--format text|json]
-azcli vm vmstat MINUTES [--sub ID] [--rg RG] --name VM [--format text|json]
-# MINUTES is how many closed 1-minute samples. GET only.
+azcli vm diskio [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
+azcli vm vmstat [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
+# Omit MINUTES to print once. MINUTES repeats every N minutes. GET only.
+# diskio text: disk key once, then one line of r/s w/s rB/s wB/s per disk.
 src: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/supported-metrics/microsoft-compute-disks-metrics
 src: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/supported-metrics/microsoft-compute-virtualmachines-metrics

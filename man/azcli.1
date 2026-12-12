@@ -122,13 +122,13 @@
 .Op Fl -format Ar json|text
 .Nm
 .Cm vm diskio
-.Ar minutes
+.Op Ar minutes
 .Fl -name Ar vm
 .Op Fl -rg Ar name
 .Op Fl -format Ar text|json
 .Nm
 .Cm vm vmstat
-.Ar minutes
+.Op Ar minutes
 .Fl -name Ar vm
 .Op Fl -rg Ar name
 .Op Fl -format Ar text|json
@@ -390,14 +390,29 @@ on the collection.
 A subnet or NSG in another resource group is included.
 .Ss vm diskio
 Prints host disk counters for one VM.
+With no
 .Ar minutes
-is how many closed 1-minute samples to show.
-Each sample is one row per managed disk, with read and write operations per second
-and read and write bytes per second.
+argument it prints once and exits.
+A positive
+.Ar minutes
+repeats that often, one new line per interval.
+Text prints a disk key, then one line whose columns are
+.Li r/s ,
+.Li w/s ,
+.Li rB/s ,
+and
+.Li wB/s
+for each disk.
 The counters are Azure Monitor disk metrics at grain
 .Li PT1M .
 .Ss vm vmstat
-Prints one row per minute for the VM.
+Prints one row for the VM.
+With no
+.Ar minutes
+argument it prints once and exits.
+A positive
+.Ar minutes
+repeats that often.
 Columns are
 .Li Percentage CPU ,
 available memory bytes, and the same four disk counters summed across the VM's disks.

@@ -56,8 +56,8 @@ sub run_cli {
     like($out, qr/disk list/, 'help mentions disk list');
     like($out, qr/snapshot list/, 'help mentions disk snapshot');
     like($out, qr/vm list\|get\|status\|compare\|nics\|disks\|resources\|wait\|power\|restorepoint\|create\|diskio\|vmstat/, 'help mentions vm create');
-    like($out, qr/vm diskio MINUTES/, 'help mentions vm diskio');
-    like($out, qr/vm vmstat MINUTES/, 'help mentions vm vmstat');
+    like($out, qr/vm diskio \[MINUTES\]/, 'help mentions vm diskio');
+    like($out, qr/vm vmstat \[MINUTES\]/, 'help mentions vm vmstat');
     like($out, qr/vm resources/, 'help mentions vm resources');
     like($out, qr/resource list/, 'help mentions resource list');
     like($out, qr/inventory https/, 'help mentions inventory https');

@@ -208,47 +208,99 @@ sub _num {
     return sprintf('%.2f', $v);
 }
 
-sub _lun_label {
+# One disk occupies this many columns: r/s w/s rB/s wB/s.
+sub _disk_cells {
+    my ($sample) = @_;
+    $sample //= {};
+    return sprintf('%4s %4s %5s %5s',
+        _num($sample->{readOperations}),
+        _num($sample->{writeOperations}),
+        _num($sample->{readBytes}),
+        _num($sample->{writeBytes}),
+    );
+}
+
+sub _center {
+    my ($text, $width) = @_;
+    $text //= '';
+    my $pad = $width - length($text);
+    return $text if $pad <= 0;
+    my $left = int($pad / 2);
+    return (' ' x $left) . $text . (' ' x ($pad - $left));
+}
+
+sub _last_disk_sample {
     my ($disk) = @_;
-    return 'os' if ($disk->{role} // '') eq 'os';
-    return defined $disk->{lun} ? $disk->{lun} : '-';
+    my $samples = $disk->{samples} // [];
+    return @$samples ? $samples->[-1] : {};
+}
+
+sub format_diskio_legend {
+    my ($report) = @_;
+    my @lines = (
+        "r/s   read operations/sec\n",
+        "w/s   write operations/sec\n",
+        "rB/s  read bytes/sec\n",
+        "wB/s  write bytes/sec\n",
+        "\n",
+        "Disk Key\n",
+    );
+    my $n = 0;
+    my @nums;
+    my @heads;
+    for my $disk (@{ $report->{disks} // [] }) {
+        $n++;
+        my $name = $disk->{name} // '';
+        $name .= ' (os)' if ($disk->{role} // '') eq 'os';
+        push @lines, "$n $name\n";
+        my $cells = _disk_cells({});
+        push @nums, _center($n, length($cells));
+        push @heads, sprintf('%4s %4s %5s %5s', 'r/s', 'w/s', 'rB/s', 'wB/s');
+    }
+    push @lines, "\nDisks:\n";
+    push @lines, join('  ', @nums) . "\n" if @nums;
+    push @lines, join('  ', @heads) . "\n" if @heads;
+    return join('', @lines);
+}
+
+sub format_diskio_line {
+    my ($report) = @_;
+    my @groups;
+    for my $disk (@{ $report->{disks} // [] }) {
+        push @groups, _disk_cells(_last_disk_sample($disk));
+    }
+    return join('  ', @groups) . "\n";
 }
 
 sub format_diskio_text {
     my ($report) = @_;
-    my @lines = sprintf("%-20s  %-32s  %4s  %8s  %8s  %10s  %10s\n",
-        'time', 'disk', 'lun', 'r/s', 'w/s', 'rB/s', 'wB/s');
-    for my $disk (@{ $report->{disks} // [] }) {
-        my $lun = _lun_label($disk);
-        for my $s (@{ $disk->{samples} // [] }) {
-            push @lines, sprintf("%-20s  %-32s  %4s  %8s  %8s  %10s  %10s\n",
-                $s->{time} // '',
-                $disk->{name} // '',
-                $lun,
-                _num($s->{readOperations}),
-                _num($s->{writeOperations}),
-                _num($s->{readBytes}),
-                _num($s->{writeBytes}),
-            );
-        }
-    }
-    return join('', @lines);
+    return format_diskio_legend($report) . format_diskio_line($report);
+}
+
+sub format_vmstat_header {
+    return sprintf("%-20s  %8s  %12s  %8s  %8s  %10s  %10s\n",
+        'time', 'cpu%', 'availB', 'r/s', 'w/s', 'rB/s', 'wB/s');
+}
+
+sub format_vmstat_line {
+    my ($s) = @_;
+    $s //= {};
+    return sprintf("%-20s  %8s  %12s  %8s  %8s  %10s  %10s\n",
+        $s->{time} // '',
+        _num($s->{cpuPercent}),
+        _num($s->{availableMemoryBytes}),
+        _num($s->{readOperations}),
+        _num($s->{writeOperations}),
+        _num($s->{readBytes}),
+        _num($s->{writeBytes}),
+    );
 }
 
 sub format_vmstat_text {
     my ($report) = @_;
-    my @lines = sprintf("%-20s  %8s  %12s  %8s  %8s  %10s  %10s\n",
-        'time', 'cpu%', 'availB', 'r/s', 'w/s', 'rB/s', 'wB/s');
+    my @lines = format_vmstat_header();
     for my $s (@{ $report->{samples} // [] }) {
-        push @lines, sprintf("%-20s  %8s  %12s  %8s  %8s  %10s  %10s\n",
-            $s->{time} // '',
-            _num($s->{cpuPercent}),
-            _num($s->{availableMemoryBytes}),
-            _num($s->{readOperations}),
-            _num($s->{writeOperations}),
-            _num($s->{readBytes}),
-            _num($s->{writeBytes}),
-        );
+        push @lines, format_vmstat_line($s);
     }
     return join('', @lines);
 }

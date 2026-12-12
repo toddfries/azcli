@@ -122,10 +122,13 @@ is($report->{disks}[0]{samples}[0]{readOperations}, 2, 'os read ops');
 is($report->{disks}[0]{samples}[0]{writeBytes}, 40, 'os write bytes');
 is($report->{disks}[1]{samples}[0]{readOperations}, 5, 'data read ops');
 my $text = Azure::Monitor::Metrics::format_diskio_text($report);
-like($text, qr/\br\/s\b/, 'diskio header has read ops');
-like($text, qr/\bwB\/s\b/, 'diskio header has write bytes');
-like($text, qr/\bos1\b.+\bos\b/s, 'os disk row');
-like($text, qr/\bdata0\b/, 'data disk row');
+like($text, qr/r\/s   read operations\/sec/, 'diskio legend names read ops');
+like($text, qr/wB\/s  write bytes\/sec/, 'diskio legend names write bytes');
+like($text, qr/^1 os1 \(os\)$/m, 'disk key numbers the os disk');
+like($text, qr/^2 data0$/m, 'disk key numbers the data disk');
+my $line = Azure::Monitor::Metrics::format_diskio_line($report);
+is(scalar(() = $line =~ /\n/g), 1, 'disk values share one line');
+like($line, qr/2\s+4\s+20\s+40\s+5\s+6\s+50\s+60/, 'both disks are on that line');
 
 my $cpu = { value => [ _series($Azure::Monitor::Metrics::CPU, [$t2, 12.5]) ] };
 my $mem = { value => [ _series($Azure::Monitor::Metrics::MEM, [$t2, 4096]) ] };
@@ -168,8 +171,9 @@ sub run_cli {
 }
 {
     my ($rc, $out) = run_cli('vm', 'diskio');
-    isnt($rc, 0, 'diskio without minutes fails');
-    like($out, qr/MINUTES/, 'diskio usage names MINUTES');
+    isnt($rc, 0, 'diskio without a vm fails');
+    like($out, qr/--name/, 'once mode still requires --name');
+    unlike($out, qr/microsoft\.insights/, 'missing name does not call Azure');
 }
 {
     my ($rc, $out) = run_cli('vm', 'diskio', '0', '--sub', '00000000-0000-0000-0000-000000000002', '--name', 'vm1');
