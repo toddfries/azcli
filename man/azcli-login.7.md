@@ -91,6 +91,15 @@ Unattended only.
 # MODE MI
 
 System-assigned managed identity.
+*auto*
+does not try this mode.
+Run it on the VM, before
+**backup trigger**
+or
+**vm restorepoint**:
+
+	azcli login --mode mi
+
 No
 *client\_id*
 query, no secret, and no refresh token.
@@ -129,4 +138,4 @@ overrides both.
 azcli(1),
 azcli-setup(7)
 
-OpenBSD 8.0 - July 11, 2026 - AZCLI-LOGIN(7)
+OpenBSD 8.0 - December 12, 2026 - AZCLI-LOGIN(7)

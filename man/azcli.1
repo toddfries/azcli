@@ -1,4 +1,4 @@
-.Dd December 2, 2026
+.Dd December 12, 2026
 .Dt AZCLI 1
 .Os
 .Sh NAME
@@ -242,6 +242,31 @@ Client credentials.
 Requires
 .Ev AZCLI_CLIENT_SECRET
 and an app registration with a secret.
+.It Ar mi
+System-assigned managed identity.
+Run
+.Cm login --mode mi
+on the VM.
+.Nm
+reads the ARM token from the instance metadata service at
+.Li 169.254.169.254
+.Pq token API 2018-02-01, instance API 2021-02-01
+and stores no secret and no refresh token.
+.Ar auto
+does not try this mode.
+The cache subscription is the VM's subscription from instance metadata.
+Commands that omit
+.Fl -sub
+use it, unless
+.Ev AZCLI_SUB
+or
+.Fl -sub
+is set.
+This is the login for
+.Cm backup trigger
+and
+.Cm vm restorepoint
+when those commands run as the VM.
 .El
 .Pp
 Default
@@ -280,6 +305,18 @@ and no refresh token.
 The printed
 .Pa client_id
 is the identity from that response.
+On the VM:
+.Bd -literal -offset indent
+azcli login --mode mi
+azcli --rw backup trigger --until snapshot --vm VM
+azcli --rw vm restorepoint --rg RG --name VM
+.Ed
+.Pp
+.Cm backup trigger
+is one Recovery Services job.
+Its snapshot tier and its vault tier are the same recovery point.
+.Cm vm restorepoint
+is a separate Compute restore point.
 Prints a small JSON status object on success.
 .Ss logout
 Deletes the token cache file.
@@ -430,7 +467,14 @@ repeats that often.
 Columns are
 .Li Percentage CPU ,
 available memory bytes, and the same four disk counters summed across the VM's disks.
-Available memory is omitted when that metric is not published for the VM.
+A dash under
+.Li cpu%
+or
+.Li availB
+means Azure had not published that minute's average yet.
+The VM can still be running.
+A disk value of zero is a published average of zero.
+Available memory stays a dash when that metric is not published for the VM.
 .Ss vm wait
 Polls instance view until the power state has settled, or the timeout expires.
 .Ar online
@@ -524,6 +568,14 @@ Instant access on the collection defaults to on;
 .Fl -no-instant-access
 turns it off.
 Restore points are billed until deleted.
+On the VM, sign in with
+.Cm login --mode mi
+first.
+The identity needs
+.Li Microsoft.Compute/restorePointCollections/write
+and
+.Li Microsoft.Compute/restorePoints/write ,
+or Contributor on the resource group.
 .Ss nic list
 Lists network interfaces in the subscription or one resource group.
 .Ss nic get
@@ -563,7 +615,10 @@ and a vault tier
 A tier marked Deleted does not count.
 A new disk snapshot is included in the vault wait result when Azure emits one.
 A 403 or AuthorizationFailed stops the command.
-Backup Operator on the vault is assigned from outside the VM.
+On the VM, sign in with
+.Cm login --mode mi
+first.
+Backup Operator on the vault is required and is assigned from outside the VM.
 .Fl -dry-run
 requires
 .Fl -item-id

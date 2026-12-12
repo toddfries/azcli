@@ -1,4 +1,4 @@
-.Dd July 11, 2026
+.Dd December 12, 2026
 .Dt AZCLI-LOGIN 7
 .Os
 .Sh NAME
@@ -87,6 +87,16 @@ Client credentials with secret.
 Unattended only.
 .Sh MODE MI
 System-assigned managed identity.
+.Ar auto
+does not try this mode.
+Run it on the VM, before
+.Cm backup trigger
+or
+.Cm vm restorepoint :
+.Bd -literal -offset indent
+azcli login --mode mi
+.Ed
+.Pp
 No
 .Pa client_id
 query, no secret, and no refresh token.

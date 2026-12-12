@@ -16,7 +16,8 @@ ISC-style terms: see `LICENSE`. The same copyright and permission notice must ap
 # optional: conf/azcli.local.json (gitignored) with your tenant/sub, or env:
 #   export AZCLI_TENANT=... AZCLI_SUB=...
 
-./bin/azcli login          # auto: device, then pkce
+./bin/azcli login             # auto: device, then pkce
+./bin/azcli login --mode mi   # on a VM: system-assigned identity
 ./bin/azcli subs
 ./bin/azcli vm status
 ./bin/azcli --rw vm power --rg RG --name VM --action shutdown   # stop, then deallocate

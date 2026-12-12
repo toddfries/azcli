@@ -20,6 +20,7 @@ list 403: ~/.local/vmcli/list-restore-points.json subscriptions.{sub} ; later ru
 404 on list: collection missing, remote names empty, then PUT collection
 # azcli
 azcli --rw vm restorepoint --rg --name [--collection] [--timeout] [--no-instant-access] [--api-version]
+# On the VM: azcli login --mode mi first. Not the Recovery Services backup job, and not snapshot create.
 # rbac
 restorePointCollections/write + restorePoints/write + read VM, or Contributor
 src: https://learn.microsoft.com/en-us/azure/virtual-machines/create-restore-points

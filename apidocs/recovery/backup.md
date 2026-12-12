@@ -20,6 +20,7 @@ azcli --rw backup trigger [--sub ID] (--vm VM | --item NAME | --item-id ARM_ID) 
 # recovery point has InstantRP not Deleted. The vault transfer continues.
 # --until vault (default) waits for InstantRP and HardenedRP or VaultStandard.
 # READ-ONLY except trigger (POST, needs --rw). 403 / AuthorizationFailed stops.
+# On the VM: azcli login --mode mi first. Identity needs Backup Operator on the vault. Assigned outside the VM.
 # dry-run needs --item-id and does not call Azure
 src: https://learn.microsoft.com/en-us/rest/api/backup/protected-items/list
 src: https://learn.microsoft.com/en-us/rest/api/backup/recovery-points/list

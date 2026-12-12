@@ -1,4 +1,4 @@
-.Dd July 11, 2026
+.Dd December 12, 2026
 .Dt AZCLI-SETUP 7
 .Os
 .Sh NAME
@@ -222,6 +222,61 @@ export AZCLI_CLIENT_SECRET=...
 Scope becomes
 .Li https://management.azure.com/.default
 internally for client credentials.
+.Sh ON THE VM
+A VM with a system-assigned managed identity signs in without a browser,
+a client secret, or a refresh token.
+.Ar auto
+does not select this mode.
+Run it on that VM:
+.Bd -literal -offset indent
+\&./bin/azcli login --mode mi
+\&./bin/azcli subs
+.Ed
+.Pp
+The token comes from the instance metadata service
+.Pq 169.254.169.254 ,
+token API 2018-02-01, instance API 2021-02-01 .
+The subscription saved in the cache is the VM's subscription.
+Later commands that omit
+.Fl -sub
+use it.
+.Ev AZCLI_SUB
+and
+.Fl -sub
+still override.
+No refresh token is stored.
+When the access token is due to expire, the next command reads the metadata
+service again.
+.Pp
+Writes still need
+.Fl -rw
+and Azure RBAC on that identity.
+Backup Operator on the Recovery Services vault lets the VM start
+.Cm backup trigger .
+.Li Microsoft.Compute/restorePointCollections/write
+and
+.Li Microsoft.Compute/restorePoints/write ,
+or Contributor on the resource group, lets it create
+.Cm vm restorepoint .
+Assign those roles from outside the VM.
+A 403 stops the command.
+.Bd -literal -offset indent
+\&./bin/azcli login --mode mi
+\&./bin/azcli --rw backup trigger --until snapshot --vm VM
+\&./bin/azcli --rw vm restorepoint --rg RG --name VM
+.Ed
+.Pp
+.Fl -until Ar snapshot
+returns when that backup job has snapshotted the disks and a new recovery
+point has an instant-restore tier.
+The vault copy continues after the command returns.
+.Cm vm restorepoint
+is a Compute restore point.
+It is not the Recovery Services backup job.
+.Cm snapshot create
+is a third object: one
+.Li Microsoft.Compute/snapshots
+disk, not either of those two.
 .Sh TROUBLESHOOTING
 .Bl -tag -width AADSTS700016
 .It AADSTS700016 / app not found
@@ -242,6 +297,11 @@ Wrong subscription or no NSGs; confirm in portal.
 .It device code blocked
 Conditional Access; use PKCE
 .Pq Path B .
+.It mode mi fails
+Run
+.Cm login --mode mi
+on the VM.
+A workstation has no instance metadata service.
 .El
 .Sh SEE ALSO
 .Xr azcli 1 ,

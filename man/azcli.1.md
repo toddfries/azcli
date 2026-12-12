@@ -255,6 +255,33 @@ modes (auto tries device, then PKCE; long-term prefer
 > `AZCLI_CLIENT_SECRET`
 > and an app registration with a secret.
 
+*mi*
+
+> System-assigned managed identity.
+> Run
+> **login --mode mi**
+> on the VM.
+> **azcli**
+> reads the ARM token from the instance metadata service at
+> `169.254.169.254`
+> (token API 2018-02-01, instance API 2021-02-01)
+> and stores no secret and no refresh token.
+> *auto*
+> does not try this mode.
+> The cache subscription is the VM's subscription from instance metadata.
+> Commands that omit
+> **--sub**
+> use it, unless
+> `AZCLI_SUB`
+> or
+> **--sub**
+> is set.
+> This is the login for
+> **backup trigger**
+> and
+> **vm restorepoint**
+> when those commands run as the VM.
+
 Default
 *client\_id*
 is the public client
@@ -304,6 +331,17 @@ and no refresh token.
 The printed
 *client\_id*
 is the identity from that response.
+On the VM:
+
+	azcli login --mode mi
+	azcli --rw backup trigger --until snapshot --vm VM
+	azcli --rw vm restorepoint --rg RG --name VM
+
+**backup trigger**
+is one Recovery Services job.
+Its snapshot tier and its vault tier are the same recovery point.
+**vm restorepoint**
+is a separate Compute restore point.
 Prints a small JSON status object on success.
 
 ## logout
@@ -314,6 +352,11 @@ Deletes the token cache file.
 
 Prints a raw access token
 (refreshes if needed).
+A call that Azure rejects with
+`ExpiredAuthenticationToken`
+refreshes that token and retries once.
+Nothing is printed when the refresh works.
+The command exits when the refresh fails.
 Useful for
 `curl -H "Authorization: Bearer ..."`.
 
@@ -448,6 +491,15 @@ Text prints a disk key, then one line whose columns are
 and
 `wB/s`
 for each disk.
+Each column is five characters.
+A value past 99999 is scaled by thousands
+`(k)`,
+millions
+`(M)`,
+billions
+`(G)`,
+or trillions
+`(T)`.
 The counters are Azure Monitor disk metrics at grain
 `PT1M`.
 
@@ -463,7 +515,14 @@ repeats that often.
 Columns are
 `Percentage CPU`,
 available memory bytes, and the same four disk counters summed across the VM's disks.
-Available memory is omitted when that metric is not published for the VM.
+A dash under
+`cpu%`
+or
+`availB`
+means Azure had not published that minute's average yet.
+The VM can still be running.
+A disk value of zero is a published average of zero.
+Available memory stays a dash when that metric is not published for the VM.
 
 ## vm wait
 
@@ -562,6 +621,14 @@ Instant access on the collection defaults to on;
 **--no-instant-access**
 turns it off.
 Restore points are billed until deleted.
+On the VM, sign in with
+**login --mode mi**
+first.
+The identity needs
+`Microsoft.Compute/restorePointCollections/write`
+and
+`Microsoft.Compute/restorePoints/write`,
+or Contributor on the resource group.
 
 ## nic list
 
@@ -613,7 +680,10 @@ and a vault tier
 A tier marked Deleted does not count.
 A new disk snapshot is included in the vault wait result when Azure emits one.
 A 403 or AuthorizationFailed stops the command.
-Backup Operator on the vault is assigned from outside the VM.
+On the VM, sign in with
+**login --mode mi**
+first.
+Backup Operator on the vault is required and is assigned from outside the VM.
 **--dry-run**
 requires
 **--item-id**
@@ -827,4 +897,4 @@ azcli-nsg(7)
 Project local tooling under
 *git/sw/azcli*.
 
-OpenBSD 8.0 - December 2, 2026 - AZCLI(1)
+OpenBSD 8.0 - December 12, 2026 - AZCLI(1)

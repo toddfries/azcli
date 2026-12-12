@@ -221,6 +221,61 @@ Scope becomes
 `https://management.azure.com/.default`
 internally for client credentials.
 
+# ON THE VM
+
+A VM with a system-assigned managed identity signs in without a browser,
+a client secret, or a refresh token.
+*auto*
+does not select this mode.
+Run it on that VM:
+
+	./bin/azcli login --mode mi
+	./bin/azcli subs
+
+The token comes from the instance metadata service
+(169.254.169.254),
+token API 2018-02-01, instance API 2021-02-01 .
+The subscription saved in the cache is the VM's subscription.
+Later commands that omit
+**--sub**
+use it.
+`AZCLI_SUB`
+and
+**--sub**
+still override.
+No refresh token is stored.
+When the access token is due to expire, the next command reads the metadata
+service again.
+
+Writes still need
+**--rw**
+and Azure RBAC on that identity.
+Backup Operator on the Recovery Services vault lets the VM start
+**backup trigger**.
+`Microsoft.Compute/restorePointCollections/write`
+and
+`Microsoft.Compute/restorePoints/write`,
+or Contributor on the resource group, lets it create
+**vm restorepoint**.
+Assign those roles from outside the VM.
+A 403 stops the command.
+
+	./bin/azcli login --mode mi
+	./bin/azcli --rw backup trigger --until snapshot --vm VM
+	./bin/azcli --rw vm restorepoint --rg RG --name VM
+
+**--until** *snapshot*
+returns when that backup job has snapshotted the disks and a new recovery
+point has an instant-restore tier.
+The vault copy continues after the command returns.
+**vm restorepoint**
+is a Compute restore point.
+It is not the Recovery Services backup job.
+**snapshot create**
+is a third object: one
+`Microsoft.Compute/snapshots`
+disk, not either of those two.
+
 # TROUBLESHOOTING
 
 AADSTS700016 / app not found
@@ -253,10 +308,17 @@ device code blocked
 > Conditional Access; use PKCE
 > (Path B).
 
+mode mi fails
+
+> Run
+> **login --mode mi**
+> on the VM.
+> A workstation has no instance metadata service.
+
 # SEE ALSO
 
 azcli(1),
 azcli-login(7),
 azcli-nsg(7)
 
-OpenBSD 8.0 - July 11, 2026 - AZCLI-SETUP(7)
+OpenBSD 8.0 - December 12, 2026 - AZCLI-SETUP(7)
