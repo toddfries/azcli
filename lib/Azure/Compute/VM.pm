@@ -688,6 +688,35 @@ sub computer_name {
     return $c;
 }
 
+# OS disk plus data disks that have a managed disk id. Host metrics are per disk.
+sub managed_disk_list {
+    my ($vm) = @_;
+    my $sp = ($vm && $vm->{properties} && $vm->{properties}{storageProfile}) || {};
+    my @out;
+    my $os = $sp->{osDisk};
+    if (ref $os eq 'HASH' && ref $os->{managedDisk} eq 'HASH'
+        && length($os->{managedDisk}{id} // '')) {
+        push @out, {
+            role => 'os',
+            name => $os->{name} // '',
+            lun  => undef,
+            id   => $os->{managedDisk}{id},
+        };
+    }
+    for my $d (@{ $sp->{dataDisks} // [] }) {
+        next unless ref $d eq 'HASH' && ref $d->{managedDisk} eq 'HASH';
+        my $id = $d->{managedDisk}{id} // '';
+        next unless length $id;
+        push @out, {
+            role => 'data',
+            name => $d->{name} // '',
+            lun  => $d->{lun},
+            id   => $id,
+        };
+    }
+    return \@out;
+}
+
 sub disk_refs {
     my ($vm) = @_;
     my $sp = ($vm && $vm->{properties} && $vm->{properties}{storageProfile}) || {};

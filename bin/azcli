@@ -36,6 +36,7 @@ use Azure::Vmcli::State;
 use Azure::Diff::NSG;
 use Azure::Diff::VM;
 use Azure::Monitor::Activity;
+use Azure::Monitor::Metrics;
 use Azure::Recovery::Vault;
 use Azure::Recovery::Replication;
 use Azure::Recovery::Backup;
@@ -174,8 +175,13 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli nsg list|get|compare|create|delete
   azcli nsg rule list|add|remove --rg RG --nsg NSG
   azcli nic list|get|create|delete
-  azcli vm list|get|status|compare|nics|disks|resources|wait|power|restorepoint|create ...
+  azcli vm list|get|status|compare|nics|disks|resources|wait|power|restorepoint|create|diskio|vmstat ...
   azcli vm resources [--sub ID] --rg NAME --name VM [--format json|text]
+  azcli vm diskio MINUTES [--sub ID] [--rg RG] --name VM [--format text|json]
+                    # MINUTES is how many closed 1-minute samples.
+                    # Per disk: r/s w/s rB/s wB/s.
+  azcli vm vmstat MINUTES [--sub ID] [--rg RG] --name VM [--format text|json]
+                    # Same disk totals, plus Percentage CPU and available memory bytes.
   azcli vm nics   [--sub ID] --rg NAME --name VM [--format text|json]
   azcli vm wait   [--sub ID] --rg NAME --name VM
                     [--power online|running|offline|deallocated]
@@ -558,7 +564,9 @@ sub cmd_vm {
     if ($subcmd eq 'restorepoint') { return vm_snapshot(@_); }
     if ($subcmd eq 'create')   { return Azure::Cli::Plane::vm_create(@_); }
     if ($subcmd eq 'disks')    { return Azure::Cli::Plane::vm_disks(@_); }
-    die "usage: azcli vm list|get|status|compare|nics|disks|resources|wait|power|restorepoint|create ...\n";
+    if ($subcmd eq 'diskio')  { return vm_diskio(@_); }
+    if ($subcmd eq 'vmstat')  { return vm_vmstat(@_); }
+    die "usage: azcli vm list|get|status|compare|nics|disks|resources|wait|power|restorepoint|create|diskio|vmstat ...\n";
 }
 
 sub _vm_slim {
@@ -605,6 +613,147 @@ sub _vm_slim {
         }
     }
     return $out;
+}
+
+sub _vm_minutes {
+    my ($args, $cmd) = @_;
+    die "usage: azcli vm $cmd MINUTES [--sub ID] [--rg RG] --name VM\n" unless @$args;
+    my $n = shift @$args;
+    die "minutes must be a positive integer\n" unless defined $n && $n =~ /\A[1-9]\d*\z/;
+    die "unexpected argument '$args->[0]'\n" if @$args;
+    return $n + 0;
+}
+
+sub _vm_format {
+    my ($format) = @_;
+    $format = lc($format // 'text');
+    die "invalid --format '$format' (text|json)\n" unless $format =~ /^(text|json)$/;
+    return $format;
+}
+
+sub _vm_by_name {
+    my ($tok, $sub, $rg, $name) = @_;
+    if (defined $rg && length $rg) {
+        return Azure::Compute::VM::get($tok, $sub, $rg, $name);
+    }
+    my $list = Azure::Compute::VM::list_subscription($tok, $sub);
+    my @hit = grep { lc($_->{name} // '') eq lc($name) } @{ $list // [] };
+    die "vm not found: $name\n" unless @hit;
+    die "vm name '$name' matches " . scalar(@hit) . " resource groups; pass --rg\n"
+        if @hit > 1;
+    return $hit[0];
+}
+
+sub _vm_metric_fail {
+    my ($cmd, $err) = @_;
+    return 0 unless defined $err && length $err;
+    warn "vm $cmd failed: $err";
+    exit 1;
+}
+
+sub _vm_load_disks {
+    my ($tok, $vm, $minutes, $cmd) = @_;
+    $cmd //= 'diskio';
+    my $disks = Azure::Compute::VM::managed_disk_list($vm);
+    die "vm " . ($vm->{name} // '') . " has no managed disks\n" unless @$disks;
+    my @loaded;
+    for my $disk (@$disks) {
+        my $payload = eval {
+            Azure::Monitor::Metrics::query(
+                $tok, $disk->{id},
+                [Azure::Monitor::Metrics::disk_metric_names()],
+                minutes => $minutes,
+            );
+        };
+        _vm_metric_fail($cmd, $@) if $@;
+        push @loaded, { %$disk, payload => $payload };
+    }
+    return \@loaded;
+}
+
+sub vm_diskio {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s name=s format=s)],
+        init     => { format => 'text' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my $minutes = _vm_minutes(\@_, 'diskio');
+    die "missing required: --name\n" unless length($o->{name} // '');
+    my $format = _vm_format($o->{format});
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin(
+        $Azure::Compute::VM::API, $o->{'api-version'});
+    local $Azure::Monitor::Metrics::API = Azure::Opts::api_pin(
+        $Azure::Monitor::Metrics::API, $o->{'api-version'});
+    my $tok = token();
+    my $vm = eval { _vm_by_name($tok, $o->{sub}, $o->{rg}, $o->{name}) };
+    _vm_metric_fail('diskio', $@) if $@;
+    my $rg = Azure::Compute::VM::resource_group_from_id($vm->{id} // '');
+    my $loaded = _vm_load_disks($tok, $vm, $minutes);
+    my $report = Azure::Monitor::Metrics::disk_report(
+        vm => $vm->{name} // '',
+        resourceGroup => $rg,
+        minutes => $minutes,
+        disks => $loaded,
+    );
+    if ($format eq 'text') {
+        print Azure::Monitor::Metrics::format_diskio_text($report);
+        return;
+    }
+    out_json($report);
+}
+
+sub vm_vmstat {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s name=s format=s)],
+        init     => { format => 'text' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my $minutes = _vm_minutes(\@_, 'vmstat');
+    die "missing required: --name\n" unless length($o->{name} // '');
+    my $format = _vm_format($o->{format});
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin(
+        $Azure::Compute::VM::API, $o->{'api-version'});
+    local $Azure::Monitor::Metrics::API = Azure::Opts::api_pin(
+        $Azure::Monitor::Metrics::API, $o->{'api-version'});
+    my $tok = token();
+    my $vm = eval { _vm_by_name($tok, $o->{sub}, $o->{rg}, $o->{name}) };
+    _vm_metric_fail('vmstat', $@) if $@;
+    my $rg = Azure::Compute::VM::resource_group_from_id($vm->{id} // '');
+    my $id = $vm->{id} // '';
+    die "vm id required\n" unless length $id;
+    my $cpu = eval {
+        Azure::Monitor::Metrics::query(
+            $tok, $id, [$Azure::Monitor::Metrics::CPU], minutes => $minutes,
+        );
+    };
+    _vm_metric_fail('vmstat', $@) if $@;
+    my $mem = eval {
+        Azure::Monitor::Metrics::query(
+            $tok, $id, [$Azure::Monitor::Metrics::MEM], minutes => $minutes,
+        );
+    };
+    if ($@) {
+        my $err = $@;
+        _vm_metric_fail('vmstat', $err)
+            unless $err =~ /\b400\b/ || $err =~ /BadRequest/ || $err =~ /Failed to find metric/i;
+        $mem = undef;
+    }
+    my $loaded = _vm_load_disks($tok, $vm, $minutes, 'vmstat');
+    my $report = Azure::Monitor::Metrics::vmstat_report(
+        vm => $vm->{name} // '',
+        resourceGroup => $rg,
+        minutes => $minutes,
+        cpu => $cpu,
+        mem => $mem,
+        disks => $loaded,
+    );
+    if ($format eq 'text') {
+        print Azure::Monitor::Metrics::format_vmstat_text($report);
+        return;
+    }
+    out_json($report);
 }
 
 sub vm_list {

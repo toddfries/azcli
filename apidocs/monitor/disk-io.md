@@ -1,0 +1,16 @@
+# disk io and vmstat Microsoft.Insights metrics
+api: 2018-01-01
+grain: PT1M
+# per managed disk
+disk: GET {diskId}/providers/microsoft.insights/metrics?api-version={api}&interval=PT1M&aggregation=Average
+names: Composite Disk Read Operations/sec, Composite Disk Write Operations/sec, Composite Disk Read Bytes/sec, Composite Disk Write Bytes/sec
+# per VM
+vm: GET {vmId}/providers/microsoft.insights/metrics
+names: Percentage CPU, Available Memory Bytes
+# a null average is the minute still open. Keep defined averages only.
+# cli
+azcli vm diskio MINUTES [--sub ID] [--rg RG] --name VM [--format text|json]
+azcli vm vmstat MINUTES [--sub ID] [--rg RG] --name VM [--format text|json]
+# MINUTES is how many closed 1-minute samples. GET only.
+src: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/supported-metrics/microsoft-compute-disks-metrics
+src: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/supported-metrics/microsoft-compute-virtualmachines-metrics

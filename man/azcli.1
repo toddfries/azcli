@@ -121,6 +121,18 @@
 .Fl -name Ar vm
 .Op Fl -format Ar json|text
 .Nm
+.Cm vm diskio
+.Ar minutes
+.Fl -name Ar vm
+.Op Fl -rg Ar name
+.Op Fl -format Ar text|json
+.Nm
+.Cm vm vmstat
+.Ar minutes
+.Fl -name Ar vm
+.Op Fl -rg Ar name
+.Op Fl -format Ar text|json
+.Nm
 .Cm inventory https
 .Op Fl -sub Ar id
 .Op Fl -format Ar json|text
@@ -376,6 +388,20 @@ Points inside a collection come from
 .Li $expand=restorePoints
 on the collection.
 A subnet or NSG in another resource group is included.
+.Ss vm diskio
+Prints host disk counters for one VM.
+.Ar minutes
+is how many closed 1-minute samples to show.
+Each sample is one row per managed disk, with read and write operations per second
+and read and write bytes per second.
+The counters are Azure Monitor disk metrics at grain
+.Li PT1M .
+.Ss vm vmstat
+Prints one row per minute for the VM.
+Columns are
+.Li Percentage CPU ,
+available memory bytes, and the same four disk counters summed across the VM's disks.
+Available memory is omitted when that metric is not published for the VM.
 .Ss vm wait
 Polls instance view until the power state has settled, or the timeout expires.
 .Ar online
