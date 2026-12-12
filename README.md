@@ -79,7 +79,7 @@ Tokens: `~/.config/azcli/tokens.json` (0600, never commit).
 ## Docs (low token burn)
 
 - Agent API memory: open `apidocs/index.md`, then **only the topic file(s) needed**.
-- Human recreate steps (mandoc): `man/azcli.1`, `man/azcli-setup.7`, `man/azcli-login.7`, `man/azcli-nsg.7`
+- Human recreate steps: [`man/azcli.1`](man/azcli.1.md), [`man/azcli-setup.7`](man/azcli-setup.7.md), [`man/azcli-login.7`](man/azcli-login.7.md), [`man/azcli-nsg.7`](man/azcli-nsg.7.md)
 
 ```bash
 mandoc -a man/azcli-setup.7
@@ -93,11 +93,11 @@ mandoc -a man/azcli-setup.7
 | `lib/Azure/*` | Auth, HTTP, ARM helpers, resources, compute, network, storage, DR diff |
 | `conf/` | Non-secret templates + example pair maps |
 | `apidocs/` | compressed ARM facts |
-| `man/` | mandoc pages |
+| `man/` | mandoc pages; `make man_md` writes the `.md` next to each page |
 | `t/` | regression tests |
 
 ## Auth
 
 Short-term: any mode that works. Long-term: PKCE + your public app reg.
 
-See **azcli-setup(7)** for step-by-step portal and CLI instructions.
+See **[azcli-setup(7)](man/azcli-setup.7.md)** for step-by-step portal and CLI instructions.

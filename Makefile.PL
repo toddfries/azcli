@@ -42,7 +42,22 @@ WriteMakefile(
 );
 
 sub MY::postamble {
-    return <<'END';
+    opendir my $dh, 'man' or die "opendir man: $!";
+    my @pages = sort grep { /\Aazcli.*\.\d\z/ && -f "man/$_" } readdir $dh;
+    closedir $dh;
+    die "no man pages under man/\n" unless @pages;
+
+    my @md;
+    my $rules = '';
+    for my $page (@pages) {
+        my $src = "man/$page";
+        my $dst = "$src.md";
+        push @md, $dst;
+        $rules .= "$dst : $src\n\tmandoc -T markdown $src > $dst\n\n";
+    }
+    my $list = join(' ', @md);
+
+    my $install = <<'END';
 pure_install :: extra_docs
 	$(NOECHO) $(NOOP)
 
@@ -65,4 +80,12 @@ extra_docs :
 	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/share/examples/azcli/azcli.local.json.example
 	$(CHMOD) 644 $(DESTDIR)$(PREFIX)/share/examples/azcli/nsg-pair-map.example.json
 END
+
+    return <<"MAKE" . $install;
+all :: man_md
+
+man_md : $list
+
+$rules
+MAKE
 }

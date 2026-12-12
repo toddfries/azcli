@@ -1,0 +1,830 @@
+AZCLI(1) - General Commands Manual
+
+# NAME
+
+**azcli** - Azure control-plane client
+
+# SYNOPSIS
+
+**azcli**
+\[**--rw**]
+**login**
+\[**--mode**&nbsp;*auto|pkce|device|sp|mi*]
+\[**--no-browser**]  
+**azcli**
+**logout**  
+**azcli**
+**token**  
+**azcli**
+**subs**  
+**azcli**
+**location&nbsp;list**
+\[**--sub**&nbsp;*id*]
+\[**--format**&nbsp;*json|text*]  
+**azcli**
+**nsg&nbsp;list**
+\[**--sub**&nbsp;*id*]
+\[**--location**&nbsp;*region*]
+\[**--rg**&nbsp;*name*]
+\[**--full**]  
+**azcli**
+**nsg&nbsp;get**
+**--sub**&nbsp;*id*
+**--rg**&nbsp;*name*
+**--name**&nbsp;*nsg*  
+**azcli**
+**nsg&nbsp;compare**
+**--sub**&nbsp;*id*
+**--left-location**&nbsp;*region*
+**--right-location**&nbsp;*region*
+\[**--include-default**]
+\[**--keep-desc**]  
+**azcli**
+**vm&nbsp;list**
+\[**--sub**&nbsp;*id*]
+\[**--location**&nbsp;*region*]
+\[**--rg**&nbsp;*name*]
+\[**--full**]
+\[**--status**]  
+**azcli**
+**vm&nbsp;get**
+**--rg**&nbsp;*name*
+**--name**&nbsp;*vm*
+\[**--full**]
+\[**--status**]  
+**azcli**
+**vm&nbsp;status**
+\[**--location**&nbsp;*region*]
+\[**--power**&nbsp;*online|offline|running|deallocated|all*]
+\[**--format**&nbsp;*text|json|both*]  
+**azcli**
+**vm&nbsp;compare**
+**--left-location**&nbsp;*region*
+**--right-location**&nbsp;*region*
+\[**--left-prefix**&nbsp;*p*]
+\[**--right-prefix**&nbsp;*p*]
+\[**--map**&nbsp;*left=right*]
+\[**--format**&nbsp;*json|text|both*]
+\[**--ignore-mac**]
+\[**--ignore-private-ip**]  
+**azcli**
+**activity&nbsp;list**
+\[**--sub**&nbsp;*id*]
+\[**--since**&nbsp;*iso8601*]
+\[**--until**&nbsp;*iso8601*]
+\[**--offset**&nbsp;*1d*]
+\[**--resource-type**&nbsp;*all|type*]
+\[**--format**&nbsp;*json|text|both*]
+\[**--summary**]  
+**azcli**
+**asr&nbsp;status**
+\[**--sub**&nbsp;*id*]
+\[**--rg**&nbsp;*name*]
+\[**--vault**&nbsp;*name*]
+\[**--format**&nbsp;*text|json|both*]  
+**azcli**
+**asr&nbsp;vaults|items|jobs**  
+**azcli**
+**asr&nbsp;wait**
+\[**--name**&nbsp;*vm*]
+\[**--vault**&nbsp;*name*]  
+**azcli**
+**backup&nbsp;items**
+\[**--sub**&nbsp;*id*]
+\[**--rg**&nbsp;*name*]
+\[**--vault**&nbsp;*name*]
+\[**--vm**&nbsp;*name*]  
+**azcli**
+**backup&nbsp;points**
+\[**--sub**&nbsp;*id*]
+\[**--vm**&nbsp;*name*]
+\[**--item-id**&nbsp;*id*]  
+**azcli**
+\[**--rw**]
+**backup&nbsp;trigger**
+\[**--sub**&nbsp;*id*]
+\[**--vm**&nbsp;*name*]
+\[**--item-id**&nbsp;*id*]
+\[**--until**&nbsp;*snapshot|vault*]  
+**azcli**
+**nic&nbsp;list**  
+**azcli**
+**nic&nbsp;get**
+**--rg**&nbsp;*name*
+**--name**&nbsp;*nic*  
+**azcli**
+**vm&nbsp;nics**
+**--rg**&nbsp;*name*
+**--name**&nbsp;*vm*  
+**azcli**
+**vm&nbsp;resources**
+**--rg**&nbsp;*name*
+**--name**&nbsp;*vm*
+\[**--format**&nbsp;*json|text*]  
+**azcli**
+**vm&nbsp;diskio**
+\[*minutes*]
+**--name**&nbsp;*vm*
+\[**--rg**&nbsp;*name*]
+\[**--format**&nbsp;*text|json*]  
+**azcli**
+**vm&nbsp;vmstat**
+\[*minutes*]
+**--name**&nbsp;*vm*
+\[**--rg**&nbsp;*name*]
+\[**--format**&nbsp;*text|json*]  
+**azcli**
+**inventory&nbsp;https**
+\[**--sub**&nbsp;*id*]
+\[**--format**&nbsp;*json|text*]  
+**azcli**
+**vm&nbsp;wait**
+**--rg**&nbsp;*name*
+**--name**&nbsp;*vm*
+\[**--power**&nbsp;*online|offline|running|deallocated*]  
+**azcli**
+\[**--rw**]
+**vm&nbsp;power**
+**--rg**&nbsp;*name*
+**--name**&nbsp;*vm*
+**--action**&nbsp;*start|stop|deallocate|restart|shutdown*  
+**azcli**
+\[**--rw**]
+**vm&nbsp;restorepoint**
+**--rg**&nbsp;*name*
+**--name**&nbsp;*vm*
+\[**--collection**&nbsp;*name*]  
+**azcli**
+**rest**
+\[**--method**&nbsp;*GET|PUT|POST|PATCH|DELETE*]
+**--url**&nbsp;*url*
+\[**--body**&nbsp;*json|-*]  
+**azcli**
+**cost&nbsp;sections**
+\[**--period**&nbsp;*hour|month*]
+\[**--format**&nbsp;*json|text*]  
+**azcli**
+**cost&nbsp;total**
+\[**--sub**&nbsp;*id*]
+\[**--period**&nbsp;*hour|month*]  
+**azcli**
+**cost&nbsp;compare**
+\[**--sub**&nbsp;*id*]
+\[**--period**&nbsp;*hour|month*]
+
+# DESCRIPTION
+
+**azcli**
+obtains an OAuth2 access token for Azure Resource Manager
+(ARM)
+and issues REST calls.
+Default mode is GET-only.
+**--rw**
+(or `AZCLI_RW=1`)
+enables PUT, POST, PATCH, and DELETE.
+Without it,
+creates, deletes, NSG rule changes, disk transfers, blob writes,
+**vm power**,
+**vm restorepoint**,
+and any non-GET
+**rest**
+call are refused before the request is sent.
+**--api-version** *ver*
+overrides the pinned API version for that command only.
+Other resources touched by the same command stay on their own pin.
+The goal is the Azure control plane for the signed-in subscription:
+resource groups, inventory, managed disks, disk snapshots, the pieces of a
+Linux VM, network read and subnet allocation, NSG rules, disk image
+transfer, and blob storage.
+Disaster-recovery compare of NSGs and VMs in two regions of one
+subscription remains.
+Resource Graph is not implemented.
+**--dry-run**
+on a write prints the cost of that change and does not call Azure.
+**--cost-period** *hour|month*
+selects the period
+(default month, 730 hours).
+A section with no rate is reported as a gap and is not counted as zero.
+**activity list**
+reads the subscription Activity Log
+(control-plane journal: start/stop/deallocate and other management ops)
+with default
+**--resource-type** *all*
+and a default window of the last day.
+**asr status**
+shows Azure Site Recovery reprotect jobs and disk sync progress
+(watch-friendly; default format text).
+**vm status**
+shows virtual machine power state and related runtime telemetry
+(agent, health, OS; default format text).
+
+JSON is written to stdout.
+Progress and auth prompts go to stderr.
+
+# AUTHENTICATION
+
+Tokens are cached in
+*~/.config/azcli/tokens.json*
+(mode 0600).
+
+**login**
+modes (auto tries device, then PKCE; long-term prefer
+*pkce*):
+
+*auto*
+
+> Try
+> *device*,
+> then
+> *pkce*.
+
+*device*
+
+> OAuth2 device code flow.
+> Print a URL and user code; complete sign-in in a browser.
+
+*pkce*
+
+> Authorization code + PKCE with a localhost redirect listener
+> (pizauth-style UX).
+
+*sp*
+
+> Client credentials.
+> Requires
+> `AZCLI_CLIENT_SECRET`
+> and an app registration with a secret.
+
+Default
+*client\_id*
+is the public client
+(`04b07795-8ddb-461a-bbee-02f9e1bf7b46`)
+so device and PKCE can work without creating an app registration first.
+For long-term use, register your own public client; see
+azcli-setup(7).
+
+# CONFIGURATION
+
+*conf/azcli.json*
+in the project root, or environment:
+
+`AZCLI_TENANT`
+
+> Directory tenant ID.
+
+`AZCLI_SUB`
+
+> Default subscription ID.
+
+`AZCLI_CLIENT_ID`
+
+> OAuth public client ID.
+
+`AZCLI_SCOPE`
+
+> Default
+> `https://management.azure.com/user_impersonation offline_access`.
+
+`AZCLI_CLIENT_SECRET`
+
+> Only for
+> *sp*
+> mode.
+
+# COMMANDS
+
+## login
+
+Interactive token acquisition, service-principal client credentials, or the
+system-assigned managed identity on the VM
+(**--mode** *mi*).
+*mi*
+reads the ARM token from the instance metadata service and stores no secret
+and no refresh token.
+The printed
+*client\_id*
+is the identity from that response.
+Prints a small JSON status object on success.
+
+## logout
+
+Deletes the token cache file.
+
+## token
+
+Prints a raw access token
+(refreshes if needed).
+Useful for
+`curl -H "Authorization: Bearer ..."`.
+
+## subs
+
+Lists subscriptions visible to the signed-in principal
+(JSON array).
+
+## location list
+
+Lists the locations that subscription may use.
+*name*
+is the value for
+**--location**
+(`eastus`).
+*displayName*
+is the portal label.
+JSON is the default and returns the ARM objects.
+**--format** *text*
+prints name, display name, and paired region when the API sent one.
+The default API version is 2020-01-01.
+**--api-version** *2022-12-01*
+adds
+*metadata.pairedRegion*
+on current subscriptions.
+This catalog is not the set of regions where resources already exist.
+
+## nsg list
+
+Lists NSGs in a subscription
+(slim JSON: name, location, resourceGroup, rule counts).
+Use
+**--full**
+for complete ARM objects.
+Filter with
+**--location**
+(e.g. `eastus`).
+
+## nsg get
+
+Fetches one NSG including security rules.
+
+## nsg compare
+
+Lists all NSGs in
+**--sub**
+(optional if set in conf/env),
+filters by the two locations, pairs by name or prefixes/maps, normalizes rules
+(strips etag, ids, provisioning noise),
+and emits a JSON diff:
+`only_left_nsgs`,
+`only_right_nsgs`,
+`comparisons[]`,
+`summary`.
+
+Always quote shell variables:
+
+	--sub "$SUB"
+
+An empty
+`$SUB`
+makes the shell drop the word so argv becomes
+`--sub --left-location ...`
+and the next flag is eaten as the subscription id.
+Omit
+**--sub**
+entirely to use
+*conf/azcli.json*
+/
+`AZCLI_SUB`.
+
+## vm nics
+
+Lists NICs attached to one VM, including MAC and private IPs.
+
+## inventory https
+
+Lists two inventories for one subscription.
+**endpoints**
+are places a client opens TLS the way it opens HTTPS:
+storage account HTTPS endpoints (blob, queue, table, file, dfs, web,
+and a custom domain), the private endpoint address for each of those
+when one exists, subnet service endpoints
+(Microsoft.Storage)
+and the other services configured on a subnet ,
+Application Gateway listeners whose protocol is Https, and any other
+private endpoint
+(Key Vault, web, and the rest)
+with its private address and DNS name.
+A public storage hostname has no address in ARM, so
+**ip**
+is empty there.
+Port is 443 unless the listener says otherwise.
+**nsg**
+is each inbound Allow rule, custom or default, that covers port 443
+(Tcp, Udp, or any protocol)
+on an NSG attached to a VM NIC or to that NIC's subnet.
+`AllowVNetInBound`
+matches because its port range is all ports.
+An NSG that is not attached to a VM is omitted.
+JSON is an object with
+**endpoints**
+and
+**nsg**.
+Text prints those two sections.
+
+## vm resources
+
+Lists the ARM resources tied to one VM.
+That is the VM, its NICs, each NIC subnet and that subnet's vnet, NSG,
+route table, and NAT gateway, any public IP, the OS and data disks, disk
+snapshots whose source is one of those disks, and restore point collections
+whose source is the VM.
+Points inside a collection come from
+`$expand=restorePoints`
+on the collection.
+A subnet or NSG in another resource group is included.
+
+## vm diskio
+
+Prints host disk counters for one VM.
+With no
+*minutes*
+argument it prints once and exits.
+A positive
+*minutes*
+repeats that often, one new line per interval.
+Text prints a disk key, then one line whose columns are
+`r/s`,
+`w/s`,
+`rB/s`,
+and
+`wB/s`
+for each disk.
+The counters are Azure Monitor disk metrics at grain
+`PT1M`.
+
+## vm vmstat
+
+Prints one row for the VM.
+With no
+*minutes*
+argument it prints once and exits.
+A positive
+*minutes*
+repeats that often.
+Columns are
+`Percentage CPU`,
+available memory bytes, and the same four disk counters summed across the VM's disks.
+Available memory is omitted when that metric is not published for the VM.
+
+## vm wait
+
+Polls instance view until the power state has settled, or the timeout expires.
+*online*
+waits for
+*running*.
+*starting*
+does not count.
+*offline*
+waits for
+*stopped*
+or
+*deallocated*.
+*stopping*
+and
+*deallocating*
+do not count.
+An exact code such as
+*running*
+or
+*deallocated*
+waits for that code.
+Status listings still group
+*starting*
+with online and the transitional stop states with offline.
+
+## vm power
+
+POST start, powerOff, deallocate, restart, or the
+*shutdown*
+sequence.
+Requires
+**--rw**.
+*stop*
+maps to powerOff:
+the guest is stopped and compute stays allocated, so the VM is still billed.
+*deallocate*
+releases compute and billing for the VM stops.
+*shutdown*
+is stop followed by deallocate.
+It posts powerOff and waits until the state is
+*stopped*
+(not merely stopping),
+then posts deallocate and waits until the state is
+*deallocated*.
+A VM that is already stopped skips powerOff.
+A VM that is already deallocated is left alone.
+*start*,
+*stop*,
+*deallocate*,
+and
+*restart*
+return when ARM accepts the POST
+(often HTTP 202).
+*shutdown*
+waits for the deallocated state
+(**--timeout**),
+default 1800 seconds, covers the whole sequence .
+Bring a deallocated VM back with:
+
+	azcli --rw vm power --rg RG --name VM --action start
+
+*start*
+allocates compute and powers the guest on.
+There is no separate allocate action.
+
+## vm restorepoint
+
+Creates a VM restore point, which copies the VM's disks together.
+Requires
+**--rw**.
+The restore point name is
+`vmcli-helloworld0`,
+then
+`vmcli-helloworld1`,
+and so on, counted per collection.
+The default collection name is
+`vmcli-`
+plus the VM name.
+**--collection**
+picks another name.
+Counters live in
+*~/.local/vmcli/counters.json*
+as a list of collection name and next index.
+Before choosing a name the command lists restore points in that collection.
+A 403 is stored in
+*~/.local/vmcli/list-restore-points.json*
+for that subscription, and later runs skip the list and use the local counter.
+Delete that file to try listing again.
+The copy is polled until each disk reports completion.
+Default API version is 2025-04-01
+(**--api-version**)
+overrides it for this command only .
+Instant access on the collection defaults to on;
+**--no-instant-access**
+turns it off.
+Restore points are billed until deleted.
+
+## nic list
+
+Lists network interfaces in the subscription or one resource group.
+
+## nic get
+
+Fetches one network interface.
+**--full**
+prints the ARM object.
+
+## asr wait
+
+Poll protected-item state
+(default Protected).
+
+## backup items
+
+Lists Recovery Services backup protected items.
+Pass
+**--vault**
+with
+**--rg**
+for one vault, or omit both to read every vault in the subscription.
+**--vm**
+keeps the item whose friendly name, virtual machine id, or item name matches that VM.
+
+## backup points
+
+Lists recovery points for one protected item.
+
+## backup trigger
+
+Starts one on-demand IaaS VM backup in the existing vault.
+That job takes a disk snapshot and then copies it into the vault.
+Both are tiers on the new recovery point.
+**--until** *snapshot*
+returns when the job's Take Snapshot task has completed and a new recovery point
+carries an instant-restore tier
+(InstantRP)
+that is not marked Deleted.
+The vault copy continues after the command returns.
+**--until** *vault*
+is the default.
+It waits until a new recovery point carries both an instant-restore tier
+(InstantRP)
+and a vault tier
+(HardenedRP or VaultStandard).
+A tier marked Deleted does not count.
+A new disk snapshot is included in the vault wait result when Azure emits one.
+A 403 or AuthorizationFailed stops the command.
+Backup Operator on the vault is assigned from outside the VM.
+**--dry-run**
+requires
+**--item-id**
+and does not call Azure.
+
+## rest
+
+Send one ARM URL.
+GET is allowed by default.
+Other methods require
+**--rw**
+and return status plus
+`Azure-AsyncOperation`,
+`Location`,
+and
+`Retry-After`
+when ARM sends them.
+
+## control plane
+
+These commands are the path that creates a Debian VM, stops it, and
+copies its disks.
+Creating a VM always provisions and boots the guest.
+There is no create-and-leave-powered-off request.
+
+	azcli --rw group create --name RG --location eastus
+	azcli --rw vnet create --rg RG --name VNET --location eastus --prefix 10.0.0.0/16
+	azcli --rw subnet create --rg RG --vnet VNET --name SUBNET --prefix 10.0.0.0/24
+	azcli --rw nsg create --rg RG --name NSG --location eastus
+	azcli --rw nsg rule add --rg RG --nsg NSG --name ssh --priority 100 --dest-port 22
+	azcli --rw public-ip create --rg RG --name PIP --location eastus
+	azcli --rw nic create --rg RG --name NIC --location eastus --vnet VNET --subnet SUBNET --nsg NSG --public-ip PIP
+	azcli --rw vm create --rg RG --name VM --location eastus --nic NIC --ssh-key-file ~/.ssh/id_ed25519.pub
+	azcli --rw vm power --rg RG --name VM --action shutdown
+	azcli --rw vm restorepoint --rg RG --name VM
+	azcli vm disks --rg RG --name VM
+	azcli --rw snapshot create --rg RG --name SNAP --location eastus --disk DISK_ID
+
+**vm create**
+defaults to image
+`Debian:debian-12:12-gen2:latest`,
+size
+`Standard_B1s`,
+admin user
+`debian`,
+and an OS disk that is kept if the VM is later deleted
+(**--os-disk-delete** *Delete*)
+to remove it with the VM .
+Pass
+**--ssh-key-file**
+or
+**--ssh-key**,
+or a password of 12 to 123 characters
+(**--password**)
+or
+`AZCLI_VM_PASSWORD`.
+**vm restorepoint**
+writes a restore point
+(every disk on the VM, together).
+**snapshot create**
+writes one
+`Microsoft.Compute/snapshots`
+object from a disk id.
+**vm disks**
+prints that id.
+
+**resource list**
+pages
+*/subscriptions/{id}/resources*
+(API 2021-04-01).
+**--type**
+is an exact type such as
+`Microsoft.Compute/disks`
+or a namespace such as
+`Microsoft.Network`.
+**network list**
+with no
+**--kind**
+is that inventory limited to
+`Microsoft.Network`.
+**--kind**
+reads one type:
+*vnet*,
+*public-ip*,
+*route-table*,
+*lb*,
+*nat*,
+*private-endpoint*,
+*appgw*,
+*nsg*,
+or
+*nic*.
+**network get**
+reads one object by
+**--id**
+or by kind, group, and name.
+**subnet create**
+allocates a subnet on an existing vnet.
+**nsg rule list**
+shows custom rules and the platform default rules.
+**nsg rule add**
+and
+**nsg rule remove**
+change only custom rules.
+
+**disk upload**
+and
+**disk download**
+move a VHD through a disk SAS
+(beginGetAccess),
+not a storage-account key .
+The file must be a multiple of 512 bytes, end with a VHD footer, and be at
+least 20 MiB plus that 512-byte footer.
+**disk create --size-gb**
+makes an empty disk.
+**disk create --upload-bytes**
+prepares an upload disk.
+
+**storage account**
+is the ARM account
+(create, list, delete, and)
+**keys**.
+**storage container**
+and
+**storage blob**
+are the blob data plane.
+The ARM token is the wrong audience for
+`*.blob.core.windows.net`.
+Blob calls use a storage token from the refresh token
+(scope)
+`https://storage.azure.com/user_impersonation`,
+an account key
+(**--account-key**)
+or
+`AZCLI_STORAGE_KEY`,
+or
+**--sas**.
+The signed-in user also needs a blob data role.
+**blob put**
+defaults to a block blob;
+**--type** *page*
+writes a page blob.
+
+## cost
+
+**azcli**
+**cost sections**
+lists each cost section and whether it has a rate.
+**azcli**
+**cost total**
+sums the priced objects visible to the subscription resource list and to resource groups.
+**azcli**
+**cost compare**
+prints that sum beside Azure Cost Management actual cost for the month to date.
+That query is a read
+(API 2023-11-01)
+and does not need
+**--rw**.
+
+**--dry-run**
+stops before the write.
+**--cost-period** *hour*
+or
+**month**
+chooses the run-rate
+(also `AZCLI_COST_PERIOD`).
+Free objects
+(resource groups, virtual networks, subnets, NSGs, rules, NICs, route tables, containers, and key listing)
+report zero.
+Compute, disks, disk snapshots, restore points, public IPs, storage usage, blobs, load balancers, NAT gateways, private endpoints, application gateways, Site Recovery, and raw
+**rest**
+are gaps until a rate is added.
+**vm power**
+with
+**--action** *stop*
+stays allocated, so its compute effect is unchanged.
+**shutdown**
+and
+**deallocate**
+decrease compute.
+Disks and public IPs remain separate lines.
+Early totals are incomplete while any gap is present.
+A full-month run-rate will not equal a month-to-date Azure bill.
+
+# EXIT STATUS
+
+The **azcli** utility exits&#160;0 on success, and&#160;&gt;0 if an error occurs.
+
+# FILES
+
+*conf/azcli.json*
+
+> Non-secret project defaults.
+
+*~/.config/azcli/tokens.json*
+
+> Access and refresh tokens.
+
+*apidocs/index.md*
+
+> Token-efficient API memory for agents; open only needed topic files.
+
+# SEE ALSO
+
+azcli-setup(7),
+azcli-login(7),
+azcli-nsg(7)
+
+# AUTHORS
+
+Project local tooling under
+*git/sw/azcli*.
+
+OpenBSD 8.0 - December 2, 2026 - AZCLI(1)
