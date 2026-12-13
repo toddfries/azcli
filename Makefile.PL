@@ -47,13 +47,18 @@ sub MY::postamble {
     closedir $dh;
     die "no man pages under man/\n" unless @pages;
 
+    my @src = map { "man/$_" } @pages;
+    my $deps = join(' ', @src, 'scripts/manmd-links.pl');
     my @md;
     my $rules = '';
     for my $page (@pages) {
         my $src = "man/$page";
         my $dst = "$src.md";
         push @md, $dst;
-        $rules .= "$dst : $src\n\tmandoc -T markdown $src > $dst\n\n";
+        $rules .= "$dst : $deps\n"
+            . "\tmandoc -T markdown $src > $dst.tmp\n"
+            . "\tperl scripts/manmd-links.pl $dst.tmp\n"
+            . "\tmv $dst.tmp $dst\n\n";
     }
     my $list = join(' ', @md);
 

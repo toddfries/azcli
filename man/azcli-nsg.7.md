@@ -161,8 +161,8 @@ and
 
 # SEE ALSO
 
-azcli(1),
-azcli-setup(7),
+[azcli(1)](azcli.1.md),
+[azcli-setup(7)](azcli-setup.7.md),
 *apidocs/network/nsg.md*,
 *apidocs/dr/nsg-compare.md*
 

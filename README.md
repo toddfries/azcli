@@ -94,7 +94,7 @@ mandoc -a man/azcli-setup.7
 | `lib/Azure/*` | Auth, HTTP, ARM helpers, resources, compute, network, storage, DR diff |
 | `conf/` | Non-secret templates + example pair maps |
 | `apidocs/` | compressed ARM facts |
-| `man/` | mandoc pages; `make man_md` writes the `.md` next to each page |
+| `man/` | mandoc pages; `make man_md` writes the `.md` next to each page and links citations |
 | `t/` | regression tests |
 
 ## Auth

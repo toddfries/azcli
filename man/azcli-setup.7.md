@@ -317,8 +317,8 @@ mode mi fails
 
 # SEE ALSO
 
-azcli(1),
-azcli-login(7),
-azcli-nsg(7)
+[azcli(1)](azcli.1.md),
+[azcli-login(7)](azcli-login.7.md),
+[azcli-nsg(7)](azcli-nsg.7.md)
 
 OpenBSD 8.0 - December 12, 2026 - AZCLI-SETUP(7)

@@ -288,7 +288,7 @@ is the public client
 (`04b07795-8ddb-461a-bbee-02f9e1bf7b46`)
 so device and PKCE can work without creating an app registration first.
 For long-term use, register your own public client; see
-azcli-setup(7).
+[azcli-setup(7)](azcli-setup.7.md).
 
 # CONFIGURATION
 
@@ -888,9 +888,9 @@ The **azcli** utility exits&#160;0 on success, and&#160;&gt;0 if an error occurs
 
 # SEE ALSO
 
-azcli-setup(7),
-azcli-login(7),
-azcli-nsg(7)
+[azcli-setup(7)](azcli-setup.7.md),
+[azcli-login(7)](azcli-login.7.md),
+[azcli-nsg(7)](azcli-nsg.7.md)
 
 # AUTHORS
 
