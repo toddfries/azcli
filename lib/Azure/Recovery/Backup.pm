@@ -74,6 +74,29 @@ sub job_url {
     return Azure::Arm::id_url(_strip_query($job_id), $api);
 }
 
+sub restore_url {
+    my ($point_id, $api) = @_;
+    $api //= $API;
+    return Azure::Arm::id_url(_strip_query($point_id) . '/restore', $api);
+}
+
+# Point name, or the last segment of a recovery-point ARM id.
+sub point_name {
+    my ($point) = @_;
+    croak "recovery point required" unless defined $point && length $point;
+    my ($name) = $point =~ m{/recoveryPoints/([^/?]+)\z}i;
+    return defined $name && length $name ? $name : $point;
+}
+
+# Full recovery-point id from an item id plus a point name, or the id itself.
+sub point_resource_id {
+    my ($item_id, $point) = @_;
+    croak "recovery point required" unless defined $point && length $point;
+    return _strip_query($point) if $point =~ m{\A/};
+    croak "protected item id required" unless defined $item_id && length $item_id;
+    return _strip_query($item_id) . '/recoveryPoints/' . $point;
+}
+
 # Resource group and vault name from a protected-item or job id.
 sub vault_from_id {
     my ($id) = @_;
@@ -105,6 +128,63 @@ sub backup_body {
             objectType => 'IaasVMBackupRequest',
         },
     };
+}
+
+# restore-disks | alternate | original, or the API enum names.
+# There is no default. OriginalLocation overwrites the source VM.
+sub restore_type_name {
+    my ($s) = @_;
+    $s = lc($s // '');
+    $s =~ s/_/-/g;
+    return 'RestoreDisks' if $s eq 'restore-disks' || $s eq 'restoredisks';
+    return 'AlternateLocation' if $s eq 'alternate' || $s eq 'alternatelocation';
+    return 'OriginalLocation' if $s eq 'original' || $s eq 'originallocation';
+    croak "invalid recovery type '$s' (restore-disks|alternate|original)";
+}
+
+sub _arm_id {
+    my ($label, $id) = @_;
+    croak "$label required" unless defined $id && $id =~ m{\A/};
+    return $id;
+}
+
+# IaasVMRestoreRequest for API 2023-04-01.
+# RestoreDisks does not replace the VM. AlternateLocation creates a different VM.
+# OriginalLocation replaces the source VM. The caller must ask for that type.
+sub restore_body {
+    my (%o) = @_;
+    my $type = restore_type_name($o{recovery_type});
+    my $point = point_name($o{point});
+    croak "recovery point name required" unless length $point && $point !~ m{/};
+    my $source = _arm_id('source vm id', $o{source_vm});
+    croak "region required" unless defined $o{region} && length $o{region};
+    my $storage = _arm_id('storage account id', $o{storage_account});
+    if ($type eq 'OriginalLocation') {
+        croak "original restore overwrites the source VM and does not take a target VM"
+            if defined $o{target_vm} && length $o{target_vm};
+    } elsif ($type eq 'RestoreDisks') {
+        croak "restore-disks does not create a VM"
+            if defined $o{target_vm} && length $o{target_vm};
+    }
+    my $props = {
+        objectType => 'IaasVMRestoreRequest',
+        recoveryPointId => $point,
+        recoveryType => $type,
+        sourceResourceId => $source,
+        storageAccountId => $storage,
+        region => $o{region},
+        createNewCloudService => \0,
+        originalStorageAccountOption => \0,
+    };
+    if ($type eq 'AlternateLocation') {
+        $props->{targetVirtualMachineId} = _arm_id('target vm id', $o{target_vm});
+        $props->{targetResourceGroupId} = _arm_id('target resource group id', $o{target_rg});
+        $props->{virtualNetworkId} = _arm_id('virtual network id', $o{vnet});
+        $props->{subnetId} = _arm_id('subnet id', $o{subnet});
+    } elsif (defined $o{target_rg} && length $o{target_rg}) {
+        $props->{targetResourceGroupId} = _arm_id('target resource group id', $o{target_rg});
+    }
+    return { properties => $props };
 }
 
 sub call_denied {
@@ -169,6 +249,42 @@ sub list_jobs {
     my $got = Azure::Http::get_all_pages(jobs_url($sub, $rg, $vault), $token);
     return $got if ref $got eq 'ARRAY';
     return [];
+}
+
+# Every backup job in the subscription, or in one vault.
+# A vault with no backup fabric (404) is skipped. 403 is returned to the caller.
+sub collect_jobs {
+    my ($token, $sub, %o) = @_;
+    croak "subscription required" unless defined $sub && length $sub;
+    my @vaults;
+    if (defined $o{vault} && length $o{vault}) {
+        croak "resource group required with vault" unless defined $o{rg} && length $o{rg};
+        @vaults = ({ name => $o{vault}, resourceGroup => $o{rg} });
+    } else {
+        my $list = (defined $o{rg} && length $o{rg})
+            ? Azure::Recovery::Vault::list_rg($token, $sub, $o{rg})
+            : Azure::Recovery::Vault::list_subscription($token, $sub);
+        for my $v (@{ $list // [] }) {
+            next unless ref $v eq 'HASH';
+            push @vaults, {
+                name          => $v->{name} // '',
+                resourceGroup => Azure::Recovery::Vault::resource_group_from_id($v->{id} // ''),
+            };
+        }
+    }
+    my @jobs;
+    for my $v (@vaults) {
+        next unless length $v->{name} && length $v->{resourceGroup};
+        my $url = jobs_url($sub, $v->{resourceGroup}, $v->{name});
+        my $got = eval { Azure::Http::get_all_pages($url, $token) };
+        if ($@) {
+            die $@ if call_denied($@);
+            next if $@ =~ /\b404\b/;
+            die $@;
+        }
+        push @jobs, @{ $got } if ref $got eq 'ARRAY';
+    }
+    return \@jobs;
 }
 
 sub get_job {
@@ -272,10 +388,74 @@ sub slim_job {
     };
 }
 
+# One jobs-list row. The list omits tasksList, so this row has no tasks.
+sub slim_job_row {
+    my ($job) = @_;
+    return undef unless ref $job eq 'HASH';
+    my $p = ref $job->{properties} eq 'HASH' ? $job->{properties} : {};
+    my $id = $job->{id} // '';
+    my ($rg, $vault) = ('', '');
+    if (length $id) {
+        ($rg, $vault) = eval { vault_from_id($id) };
+        ($rg, $vault) = ('', '') if $@;
+    }
+    return {
+        name               => $job->{name} // '',
+        id                 => $id,
+        operation          => $p->{operation} // '',
+        status             => $p->{status} // '',
+        entityFriendlyName => $p->{entityFriendlyName} // '',
+        startTime          => $p->{startTime} // '',
+        endTime            => $p->{endTime} // '',
+        resourceGroup      => $rg // '',
+        vault              => $vault // '',
+    };
+}
+
+sub _task_row {
+    my ($task) = @_;
+    return undef unless ref $task eq 'HASH';
+    my %out;
+    for my $k (qw(taskId status startTime endTime duration taskType)) {
+        my $v = $task->{$k};
+        next unless defined $v && !ref $v && length "$v";
+        $out{$k} = "$v";
+    }
+    return keys %out ? \%out : undef;
+}
+
+# Job-details view. tasks comes from the job GET. A list row yields an empty list.
+sub job_view {
+    my ($job) = @_;
+    my $row = slim_job_row($job) or return undef;
+    my $p = ref $job->{properties} eq 'HASH' ? $job->{properties} : {};
+    my $ext = ref $p->{extendedInfo} eq 'HASH' ? $p->{extendedInfo} : {};
+    my $tasks = ref $ext->{tasksList} eq 'ARRAY' ? $ext->{tasksList} : [];
+    $row->{tasks} = [ grep { defined } map { _task_row($_) } @$tasks ];
+    my $pct = $ext->{progressPercentage};
+    $row->{progressPercentage} = $pct + 0 if defined $pct && !ref $pct && "$pct" =~ /\A\d+(?:\.\d+)?\z/;
+    my $slim = slim_job($job);
+    $row->{snapshot} = $slim->{snapshot};
+    $row->{transfer} = $slim->{transfer};
+    $row->{validate} = $slim->{validate};
+    return $row;
+}
+
 sub trigger {
     my ($token, $item_id, %o) = @_;
     my $url = trigger_url($item_id);
     my $resp = Azure::Http::post_json($url, $token, backup_body());
+    return Azure::Arm::wait_lro(
+        $resp, $token,
+        timeout  => $o{timeout},
+        interval => $o{interval},
+    );
+}
+
+# POST the restore and wait out the 202. HTTP 202 is not finished.
+sub restore {
+    my ($token, $point_id, $body, %o) = @_;
+    my $resp = Azure::Http::post_json(restore_url($point_id), $token, $body);
     return Azure::Arm::wait_lro(
         $resp, $token,
         timeout  => $o{timeout},

@@ -275,6 +275,20 @@ It is not the Recovery Services backup job.
 is a third object: one
 `Microsoft.Compute/snapshots`
 disk, not either of those two.
+**backup jobs**
+and
+**backup job**
+read the Recovery Services job.
+The list has no task list.
+**backup job**
+does.
+**backup restore**
+is a separate write.
+**--recovery-type** *original*
+replaces the source VM.
+*restore-disks*
+does not.
+There is no default recovery type.
 
 # TROUBLESHOOTING
 
@@ -321,4 +335,4 @@ mode mi fails
 [azcli-login(7)](azcli-login.7.md),
 [azcli-nsg(7)](azcli-nsg.7.md)
 
-OpenBSD 8.0 - December 12, 2026 - AZCLI-SETUP(7)
+OpenBSD 8.0 - December 13, 2026 - AZCLI-SETUP(7)

@@ -1,4 +1,4 @@
-.Dd December 12, 2026
+.Dd December 13, 2026
 .Dt AZCLI-SETUP 7
 .Os
 .Sh NAME
@@ -277,6 +277,20 @@ It is not the Recovery Services backup job.
 is a third object: one
 .Li Microsoft.Compute/snapshots
 disk, not either of those two.
+.Cm backup jobs
+and
+.Cm backup job
+read the Recovery Services job.
+The list has no task list.
+.Cm backup job
+does.
+.Cm backup restore
+is a separate write.
+.Fl -recovery-type Ar original
+replaces the source VM.
+.Ar restore-disks
+does not.
+There is no default recovery type.
 .Sh TROUBLESHOOTING
 .Bl -tag -width AADSTS700016
 .It AADSTS700016 / app not found

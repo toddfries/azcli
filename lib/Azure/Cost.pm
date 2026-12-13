@@ -76,11 +76,11 @@ my @CATALOG = (
     { id => 'public-ip', rate => 'missing', changes => 'public-ip create|delete',
       types => ['Microsoft.Network/publicIPAddresses'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'A Standard static public IP is billed while it exists, including when the VM is deallocated. No rate table yet.' },
+      note => 'Standard or Basic IPv4 hourly price from retail, for the sku and region on the object. A missing sku stays a gap. Outbound bandwidth is not this line.' },
     { id => 'vm', rate => 'missing', changes => 'vm create|delete',
       types => ['Microsoft.Compute/virtualMachines'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Compute is billed while the VM is allocated. The OS disk is a disk line once it exists. No rate table yet.' },
+      note => 'Linux pay-as-you-go compute from retail for the vm size and region. A deallocated VM is zero. No power state counts as allocated. The OS disk is a disk line.' },
     { id => 'vm-power', rate => 'missing', changes => 'vm power',
       types => [],
       effect => {
@@ -94,19 +94,19 @@ my @CATALOG = (
           shutdown => 'shutdown is stop then deallocate. Compute billing stops after deallocate. Disks and public IPs stay on their own lines. The size rate is not priced yet.',
           restart => 'restart does not read power state, so the run-rate change is unknown. The size rate is not priced yet.',
       },
-      note => 'VM power changes compute billing only. Disks and public IPs are separate lines. No rate table yet.' },
+      note => 'Same Linux compute rate as vm. stop stays allocated, so the bill change is zero. start, deallocate, and shutdown need the vm size and region, which this command does not read.' },
     { id => 'disk', rate => 'missing', changes => 'disk create|delete',
       types => ['Microsoft.Compute/disks'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Managed disk charge depends on SKU and size. No rate table yet.' },
+      note => 'Managed disk tier from sku and GiB, priced from retail. Ultra and Premium SSD v2 stay gaps. A missing size stays a gap.' },
     { id => 'snapshot', rate => 'missing', changes => 'snapshot create|delete',
       types => ['Microsoft.Compute/snapshots'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Disk snapshot storage is billed on used size. No rate table yet.' },
+      note => 'Snapshot GiB-month price from retail. Used GiB is required. Provisioned size is not used bytes, so a list row without used GiB stays a gap.' },
     { id => 'restore-point', rate => 'missing', changes => 'vm restorepoint',
       types => ['Microsoft.Compute/restorePointCollections'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'A restore point stores disk copies. No rate table yet.' },
+      note => 'A restore point is billed on stored bytes. The collection object has no used size, so this line stays a gap.' },
     { id => 'disk-transfer', rate => 'missing', changes => 'disk|snapshot grant-access|revoke-access|upload|download',
       types => [],
       effect => { default => 'unknown' },
@@ -114,31 +114,31 @@ my @CATALOG = (
     { id => 'storage-account', rate => 'missing', changes => 'storage account create|delete',
       types => ['Microsoft.Storage/storageAccounts'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Account usage (capacity, transactions, redundancy) is not priced yet.' },
+      note => 'Account capacity and transactions need used GiB. The account object does not carry used GiB, so this line stays a gap.' },
     { id => 'blob', rate => 'missing', changes => 'storage blob put|delete|copy',
       types => [],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Blob capacity and operations are not priced yet. Blobs are not in the ARM resource list.' },
+      note => 'Blob capacity needs bytes, account sku, and region. Blobs are not in the ARM resource list, so this line stays a gap.' },
     { id => 'lb', rate => 'missing', changes => 'discovered load balancer',
       types => ['Microsoft.Network/loadBalancers'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Load balancer charges are not priced yet.' },
+      note => 'Basic is free. Standard prices the included rules hourly meter. Extra rules and data processed stay a gap.' },
     { id => 'nat', rate => 'missing', changes => 'discovered NAT gateway',
       types => ['Microsoft.Network/natGateways'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'NAT Gateway hourly and data processing are not priced yet.' },
+      note => 'NAT Gateway hourly meter from retail. Data processed stays a gap.' },
     { id => 'private-endpoint', rate => 'missing', changes => 'discovered private endpoint',
       types => ['Microsoft.Network/privateEndpoints'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Private endpoint hourly charge is not priced yet.' },
+      note => 'Standard private endpoint hourly meter from retail. Data processed stays a gap.' },
     { id => 'appgw', rate => 'missing', changes => 'discovered application gateway',
       types => ['Microsoft.Network/applicationGateways'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Application gateway fixed and capacity charges are not priced yet.' },
+      note => 'Standard_v2 and WAF_v2 fixed and capacity-unit prices from retail. Data processed stays a gap. Other skus stay a gap.' },
     { id => 'asr', rate => 'missing', changes => 'discovered Recovery Services vault',
       types => ['Microsoft.RecoveryServices/vaults'],
       effect => { add => 'increase', remove => 'decrease', keep => 'ongoing' },
-      note => 'Site Recovery protected-instance and vault storage charges are not priced yet.' },
+      note => 'Site Recovery is billed per protected instance. That count is not on the vault object, so this line stays a gap.' },
     { id => 'rest', rate => 'missing', changes => 'rest (non-GET)',
       types => [],
       effect => { default => 'unknown' },
@@ -215,9 +215,18 @@ sub missing_ids {
     return map { $_->{id} } grep { $_->{rate} ne 'free' && !$PRICER{$_->{id}} } @CATALOG;
 }
 
+sub _number {
+    my ($n, $signed) = @_;
+    return 0 unless defined $n && !ref $n;
+    my $re = $signed
+        ? qr/\A[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\z/
+        : qr/\A\+?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?\z/;
+    return "$n" =~ $re ? 1 : 0;
+}
+
 sub money {
     my ($n) = @_;
-    croak "cost amount is not a number" unless defined $n && "$n" =~ /\A[-+]?(?:\d+(?:\.\d*)?|\.\d+)\z/;
+    croak "cost amount is not a number" unless _number($n, 1);
     return sprintf('%.6f', $n);
 }
 
@@ -284,31 +293,38 @@ sub _add_gap {
 }
 
 sub _line_amount {
-    my ($report, $action, $rate, $quantity) = @_;
+    my ($report, $action, $effect, $rate, $quantity) = @_;
     $quantity = 1 unless defined $quantity && length "$quantity";
-    croak "cost quantity is not a number" unless "$quantity" =~ /\A\d+(?:\.\d+)?\z/;
-    croak "usd_per_hour must be >= 0" unless defined $rate && "$rate" =~ /\A\d+(?:\.\d+)?\z/;
+    croak "cost quantity is not a number" unless _number($quantity, 0);
+    croak "usd_per_hour must be >= 0" unless _number($rate, 0);
     my $raw = $rate * $quantity * $report->{hours};
-    $raw = -$raw if ($action // '') eq 'remove';
+    if (($action // '') eq 'remove') {
+        $raw = -$raw;
+    } elsif (($effect // '') eq 'decrease') {
+        $raw = -$raw;
+    } elsif (($effect // '') eq 'unchanged') {
+        $raw = 0;
+    }
     return money($raw);
 }
 
 sub _add_item {
     my ($report, $cat, $c, $row, $effect) = @_;
     my $action = $c->{action} // '';
+    my $eff = $row->{effect} // $effect;
     my $item = {
         section      => $c->{section},
         name         => $c->{name} // '',
         id           => $c->{id} // '',
         action       => $action,
-        effect       => $row->{effect} // $effect,
+        effect       => $eff,
         meter        => $row->{meter} // 'none',
         quantity     => defined $row->{quantity} ? $row->{quantity} + 0 : 1,
         usd_per_hour => money($row->{usd_per_hour}),
         currency     => 'USD',
         source       => $row->{source} // 'none',
         note         => $row->{note} // $cat->{note} // '',
-        amount       => _line_amount($report, $action, $row->{usd_per_hour}, $row->{quantity}),
+        amount       => _line_amount($report, $action, $eff, $row->{usd_per_hour}, $row->{quantity}),
     };
     my $detail = _detail_out($c->{detail});
     $item->{detail} = $detail if $detail;

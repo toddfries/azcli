@@ -23,4 +23,4 @@ blob data|x-ms-version 2023-11-03
 # todo
 resource-graph|KQL across subs; see arm/resource-graph.md. not a client yet
 effective-nsg|NIC applied rules later
-cost-rates|collector landed (cost/report.md). still missing: public-ip vm vm-power disk snapshot restore-point disk-transfer storage-account blob lb nat private-endpoint appgw asr rest
+cost-rates|retail prices for public-ip vm vm-power disk snapshot lb nat private-endpoint appgw (cost/report.md). still missing: restore-point disk-transfer storage-account blob asr rest

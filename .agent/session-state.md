@@ -42,6 +42,8 @@ Storage public endpoints have a hostname and port 443 and an empty address. Priv
 An HTTP response with ExpiredAuthenticationToken refreshes the cached bearer once and retries that call. Success is silent. The command exits when the refresh fails.
 `azcli login --mode mi` is the on-VM system-assigned identity. auto does not try it. Use that login before `backup trigger` and `vm restorepoint`. `snapshot create` is a separate disk snapshot.
 `make man_md` rewrites citations: a roff page in `man/` links to its `.md`, and any other `name(section)` links to `https://man.openbsd.org/name.section`.
+`backup jobs` lists Recovery Services jobs. `backup job --job-id` reads one job, including its tasks. `backup restore` posts IaasVMRestoreRequest. `--recovery-type` is required. `original` overwrites the source VM. `restore-disks` does not replace it. Dry-run does not call Azure. A 403 stops. HTTP 202 is not finished.
+Retail prices cover public-ip, vm, vm-power, disk, snapshot, lb, nat, private-endpoint, and appgw when the sku, region, and size are present. restore-point, disk-transfer, storage-account, blob, asr, and rest stay gaps.
 `azcli vm diskio` prints once: a disk key, then one line of read and write operations and bytes per disk. Each of those four columns is 5 characters; values past 99999 scale as k=1000, M=1e6, G=1e9, T=1e12. `azcli vm diskio 1` repeats that line every minute. `azcli vm vmstat` does the same for Percentage CPU, available memory, and the summed disk counters.
 Tenant resource names stay in gitignored `local/`.
 

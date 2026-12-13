@@ -198,7 +198,7 @@ sub run_cli {
 {
     my ($rc, $out) = run_cli('backup');
     isnt($rc, 0, 'backup without a subcommand fails');
-    like($out, qr/usage: azcli backup items\|points\|trigger/, 'backup usage');
+    like($out, qr/usage: azcli backup items\|points\|jobs\|job\|trigger\|restore/, 'backup usage');
 }
 
 {
@@ -225,6 +225,128 @@ sub run_cli {
     isnt($rc, 0, 'trigger without --rw fails');
     like($out, qr/requires writes/, 'trigger tells the operator to pass --rw');
     unlike($out, qr/backupProtectedItems/, 'refused trigger does not call Azure');
+}
+
+{
+    my $point = "$item/recoveryPoints/rp1";
+    like(Azure::Recovery::Backup::restore_url($point), qr{/recoveryPoints/rp1/restore\?api-version=2023-04-01\z}, 'restore URL');
+    is(Azure::Recovery::Backup::point_name($point), 'rp1', 'point name from the id');
+    is(Azure::Recovery::Backup::restore_type_name('original'), 'OriginalLocation', 'original type');
+    is(Azure::Recovery::Backup::restore_type_name('AlternateLocation'), 'AlternateLocation', 'alternate type');
+    my $vm = "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1";
+    my $sa = "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/sa";
+    my $disks = Azure::Recovery::Backup::restore_body(
+        recovery_type => 'restore-disks', point => 'rp1', source_vm => $vm,
+        region => 'eastus2', storage_account => $sa,
+    );
+    is($disks->{properties}{objectType}, 'IaasVMRestoreRequest', 'restore object');
+    is($disks->{properties}{recoveryType}, 'RestoreDisks', 'disk restore type');
+    is($disks->{properties}{recoveryPointId}, 'rp1', 'point name in the body');
+    ok(!${ $disks->{properties}{createNewCloudService} }, 'no new cloud service');
+    ok(!exists $disks->{properties}{targetVirtualMachineId}, 'disk restore has no target VM');
+    my $alt_vm = "/subscriptions/$sub/resourceGroups/rg2/providers/Microsoft.Compute/virtualMachines/vm2";
+    my $alt_rg = "/subscriptions/$sub/resourceGroups/rg2";
+    my $vnet = "/subscriptions/$sub/resourceGroups/rg2/providers/Microsoft.Network/virtualNetworks/vnet";
+    my $subnet = "$vnet/subnets/sub";
+    my $alt = Azure::Recovery::Backup::restore_body(
+        recovery_type => 'alternate', point => $point, source_vm => $vm,
+        region => 'eastus2', storage_account => $sa,
+        target_vm => $alt_vm, target_rg => $alt_rg, vnet => $vnet, subnet => $subnet,
+    );
+    is($alt->{properties}{recoveryType}, 'AlternateLocation', 'alternate type in the body');
+    is($alt->{properties}{targetVirtualMachineId}, $alt_vm, 'alternate target VM');
+    is($alt->{properties}{subnetId}, $subnet, 'alternate subnet');
+    my $orig = Azure::Recovery::Backup::restore_body(
+        recovery_type => 'original', point => 'rp1', source_vm => $vm,
+        region => 'eastus2', storage_account => $sa,
+    );
+    is($orig->{properties}{recoveryType}, 'OriginalLocation', 'original type in the body');
+    ok(!exists $orig->{properties}{targetVirtualMachineId}, 'original has no target VM');
+    eval {
+        Azure::Recovery::Backup::restore_body(
+            recovery_type => 'original', point => 'rp1', source_vm => $vm,
+            region => 'eastus2', storage_account => $sa, target_vm => $alt_vm,
+        );
+    };
+    like($@, qr/overwrites the source VM/, 'original rejects a target VM');
+    eval {
+        Azure::Recovery::Backup::restore_body(
+            recovery_type => 'restore-disks', point => 'rp1', source_vm => $vm,
+            region => 'eastus2', storage_account => $sa, target_vm => $alt_vm,
+        );
+    };
+    like($@, qr/does not create a VM/, 'disk restore rejects a target VM');
+    eval { Azure::Recovery::Backup::restore_type_name('sideways') };
+    like($@, qr/restore-disks\|alternate\|original/, 'unknown recovery type');
+}
+
+{
+    my $listed = {
+        name => 'job1',
+        id => "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.RecoveryServices/vaults/vault/backupJobs/job1",
+        properties => {
+            operation => 'Backup',
+            status => 'InProgress',
+            entityFriendlyName => 'vm1',
+            startTime => '2026-12-12T01:47:40.8945472Z',
+        },
+    };
+    my $row = Azure::Recovery::Backup::slim_job_row($listed);
+    is($row->{operation}, 'Backup', 'job list operation');
+    is($row->{entityFriendlyName}, 'vm1', 'job list VM');
+    is($row->{vault}, 'vault', 'job list vault');
+    ok(!exists $row->{tasks}, 'job list has no tasks');
+    my $empty = Azure::Recovery::Backup::job_view($listed);
+    is(scalar @{ $empty->{tasks} }, 0, 'details of a list row have an empty task list');
+    my $full = _job('Completed');
+    $full->{name} = 'job1';
+    $full->{id} = $listed->{id};
+    my $view = Azure::Recovery::Backup::job_view($full);
+    is($view->{tasks}[0]{taskId}, 'Take Snapshot', 'job details keep Take Snapshot');
+    is($view->{tasks}[1]{taskId}, 'Transfer data to vault', 'job details keep the vault transfer');
+    is($view->{tasks}[2]{taskId}, 'Validate Backup', 'job details keep Validate Backup');
+    is($view->{snapshot}, 'Completed', 'detail snapshot status');
+}
+
+{
+    my $point = "$item/recoveryPoints/rp1";
+    my $vm = "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1";
+    my $sa = "/subscriptions/$sub/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/sa";
+    my ($rc, $out) = run_cli(
+        '--dry-run', 'backup', 'restore', '--sub', $sub,
+        '--point-id', $point, '--recovery-type', 'restore-disks',
+        '--source-vm', $vm, '--region', 'eastus2', '--storage-account', $sa,
+    );
+    is($rc, 0, 'dry-run restore does not need --rw');
+    like($out, qr/IaasVMRestoreRequest/, 'dry-run names the restore request');
+    like($out, qr/RestoreDisks/, 'dry-run names disk restore');
+    like($out, qr/"overwrite":"no"/, 'disk restore does not overwrite');
+    like($out, qr{/recoveryPoints/rp1/restore}, 'dry-run names the restore URL');
+    unlike($out, qr/backupProtectedItems|backupJobs/, 'dry-run restore does not call Azure');
+    ($rc, $out) = run_cli(
+        '--dry-run', 'backup', 'restore', '--sub', $sub,
+        '--item-id', $item, '--point', 'rp1', '--recovery-type', 'original',
+        '--source-vm', $vm, '--region', 'eastus2', '--storage-account', $sa,
+    );
+    is($rc, 0, 'dry-run original restore does not call Azure');
+    like($out, qr/OriginalLocation/, 'dry-run names original');
+    like($out, qr/"overwrite":"yes"/, 'original says it overwrites');
+    ($rc, $out) = run_cli(
+        'backup', 'restore', '--sub', $sub,
+        '--point-id', $point, '--recovery-type', 'original',
+        '--source-vm', $vm, '--region', 'eastus2', '--storage-account', $sa,
+    );
+    isnt($rc, 0, 'restore without --rw fails');
+    like($out, qr/requires writes/, 'restore tells the operator to pass --rw');
+    unlike($out, qr/backupProtectedItems|recoveryPoints\/rp1\/restore\?/, 'refused restore does not call Azure');
+    ($rc, $out) = run_cli(
+        '--dry-run', 'backup', 'restore', '--sub', $sub,
+        '--point-id', $point, '--recovery-type', 'sideways',
+        '--source-vm', $vm, '--region', 'eastus2', '--storage-account', $sa,
+    );
+    isnt($rc, 0, 'unknown recovery type fails');
+    like($out, qr/restore-disks\|alternate\|original/, 'unknown type names the legal values');
+    unlike($out, qr/backupProtectedItems/, 'unknown type does not call Azure');
 }
 
 done_testing();

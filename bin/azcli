@@ -43,7 +43,9 @@ use Azure::Recovery::Backup;
 use Azure::Compute::Snapshot;
 use Azure::Cli::Plane;
 use Azure::Cost;
+use Azure::Cost::Rates;
 use Azure;
+Azure::Cost::Rates::install();
 
 # Global flags before the subcommand: azcli --rw vm power ...
 my $RW = 0;
@@ -226,6 +228,10 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli backup items  [--sub ID] [--rg RG] [--vault NAME] [--vm VM] [--full]
   azcli backup points [--sub ID] [--rg RG] [--vault NAME]
                     (--vm VM | --item NAME | --item-id ARM_ID) [--full]
+  azcli backup jobs   [--sub ID] [--rg RG] [--vault NAME] [--vm VM]
+                    [--operation Backup|Restore] [--full]
+  azcli backup job    --job-id ARM_ID [--full]
+                    # job details include tasks. The jobs list does not.
   azcli --rw backup trigger [--sub ID] [--rg RG] [--vault NAME]
                     (--vm VM | --item NAME | --item-id ARM_ID)
                     [--until snapshot|vault]
@@ -233,6 +239,14 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
                     # snapshot returns when the disk snapshot is done and the
                     # new recovery point is visible. The vault copy continues.
                     # vault (default) waits for both tiers. 403 stops.
+  azcli --rw backup restore --recovery-type restore-disks|alternate|original
+                    (--point-id ARM_ID | --item-id ARM_ID --point NAME)
+                    --source-vm VM_ARM_ID --region REGION
+                    --storage-account STORAGE_ARM_ID
+                    [--target-vm VM_ARM_ID --target-rg RG_ARM_ID
+                     --vnet VNET_ARM_ID --subnet SUBNET_ARM_ID]
+                    # no default type. original overwrites the source VM.
+                    # restore-disks does not replace the VM. 403 stops.
 
   azcli rest --method GET|PUT|POST|PATCH|DELETE --url URL
              [--body JSON|-]     # non-GET requires --rw
@@ -1487,12 +1501,146 @@ sub backup_trigger {
     });
 }
 
+sub backup_jobs {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s rg=s vault=s vm=s operation=s full)],
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    local $Azure::Recovery::Backup::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Backup::API, $o->{'api-version'});
+    die "backup jobs --vault requires --rg\n"
+        if length($o->{vault} // '') && !length($o->{rg} // '');
+    my $jobs = eval {
+        Azure::Recovery::Backup::collect_jobs(
+            token(), $o->{sub}, rg => $o->{rg}, vault => $o->{vault},
+        );
+    };
+    backup_stop($@) if $@;
+    if (length($o->{vm} // '')) {
+        my $want = lc $o->{vm};
+        $jobs = [ grep {
+            ref $_ eq 'HASH'
+                && lc(($_->{properties} // {})->{entityFriendlyName} // '') eq $want
+        } @$jobs ];
+    }
+    if (length($o->{operation} // '')) {
+        my $op = lc $o->{operation};
+        $jobs = [ grep {
+            ref $_ eq 'HASH'
+                && lc(($_->{properties} // {})->{operation} // '') eq $op
+        } @$jobs ];
+    }
+    if ($o->{full}) {
+        out_json($jobs);
+        return;
+    }
+    out_json([ map { Azure::Recovery::Backup::slim_job_row($_) } @$jobs ]);
+}
+
+sub backup_job {
+    my $o = opts(\@_,
+        spec     => [qw(job-id=s full)],
+        need     => ['job-id'],
+        no_api   => 0,
+    );
+    local $Azure::Recovery::Backup::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Backup::API, $o->{'api-version'});
+    my $job = eval { Azure::Recovery::Backup::get_job(token(), $o->{'job-id'}) };
+    backup_stop($@) if $@;
+    if ($o->{full}) {
+        out_json($job);
+        return;
+    }
+    out_json(Azure::Recovery::Backup::job_view($job));
+}
+
+sub backup_restore {
+    my $o = opts(\@_,
+        spec => [qw(
+            sub=s rg=s vault=s vm=s item=s item-id=s point=s point-id=s
+            recovery-type=s source-vm=s region=s storage-account=s
+            target-vm=s target-rg=s vnet=s subnet=s timeout=i interval=i
+        )],
+        init => { timeout => 3600, interval => 30 },
+        need => [qw(sub recovery-type source-vm region storage-account)],
+        defaults => { sub => default_sub() },
+    );
+    local $Azure::Recovery::Backup::API = Azure::Opts::api_pin(
+        $Azure::Recovery::Backup::API, $o->{'api-version'});
+    my $point = $o->{'point-id'} // '';
+    $point = $o->{point} // '' unless length $point;
+    die "backup restore needs --point-id or --point\n" unless length $point;
+    my $type = eval { Azure::Recovery::Backup::restore_type_name($o->{'recovery-type'}) };
+    die $@ if $@;
+    my %body_arg = (
+        recovery_type   => $type,
+        point           => $point,
+        source_vm       => $o->{'source-vm'},
+        region          => $o->{region},
+        storage_account => $o->{'storage-account'},
+        target_vm       => $o->{'target-vm'},
+        target_rg       => $o->{'target-rg'},
+        vnet            => $o->{vnet},
+        subnet          => $o->{subnet},
+    );
+    my $body = eval { Azure::Recovery::Backup::restore_body(%body_arg) };
+    die $@ if $@;
+    my $item_id = $o->{'item-id'} // '';
+    my $point_id = '';
+    if (length($o->{'point-id'} // '')) {
+        $point_id = $o->{'point-id'};
+    } elsif (length $item_id && length($o->{point} // '')) {
+        $point_id = Azure::Recovery::Backup::point_resource_id($item_id, $o->{point});
+    }
+    if (Azure::Cost::dry_run()) {
+        die "backup restore --dry-run needs --point-id, or --item-id and --point, so it does not call Azure\n"
+            unless length $point_id;
+        out_json(Azure::Cost::quote_change(
+            section => 'rest',
+            action  => 'post',
+            name    => Azure::Recovery::Backup::restore_url($point_id),
+            detail  => {
+                objectType   => 'IaasVMRestoreRequest',
+                recoveryType => $type,
+                region       => $o->{region},
+                overwrite    => $type eq 'OriginalLocation' ? 'yes' : 'no',
+            },
+        ));
+        return;
+    }
+    unless (Azure::Http::write_allowed()) {
+        die "backup restore requires writes: use  azcli --rw backup restore ...\n";
+    }
+    if (!length $point_id) {
+        my $item = backup_select_item($o);
+        $point_id = Azure::Recovery::Backup::point_resource_id($item->{id}, $o->{point});
+    }
+    my $result = eval {
+        Azure::Recovery::Backup::restore(
+            token(), $point_id, $body,
+            timeout => $o->{timeout}, interval => $o->{interval},
+        );
+    };
+    backup_stop($@) if $@;
+    out_json({
+        ok            => \1,
+        recoveryType  => $type,
+        overwrite     => $type eq 'OriginalLocation' ? \1 : \0,
+        recoveryPoint => $point_id,
+        result        => $result,
+    });
+}
+
 sub cmd_backup {
     my $subcmd = shift @_ // '';
     if ($subcmd eq 'items')   { return backup_items(@_); }
     if ($subcmd eq 'points')  { return backup_points(@_); }
+    if ($subcmd eq 'jobs')    { return backup_jobs(@_); }
+    if ($subcmd eq 'job')     { return backup_job(@_); }
     if ($subcmd eq 'trigger') { return backup_trigger(@_); }
-    die "usage: azcli backup items|points|trigger ...\n";
+    if ($subcmd eq 'restore') { return backup_restore(@_); }
+    die "usage: azcli backup items|points|jobs|job|trigger|restore ...\n";
 }
 
 sub cmd_asr {

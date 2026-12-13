@@ -262,8 +262,13 @@ sub run_cli {
     my ($rc, $out) = run_cli('cost', 'sections', '--format', 'text');
     is($rc, 0, 'cost sections needs no network');
     like($out, qr/group\s+yes\s+free/, 'sections text shows a free line');
-    like($out, qr/public-ip\s+no\s+missing/, 'sections text shows an unpriced line');
-    like($out, qr/missing: .*disk/, 'sections text lists disk as missing');
+    like($out, qr/public-ip\s+yes\s+plugin/, 'sections text shows a retail public IP rate');
+    like($out, qr/rest\s+no\s+missing/, 'raw rest stays unpriced');
+    my ($missing) = $out =~ /^(missing: .*)$/m;
+    like($missing, qr/\brest\b/, 'missing list keeps rest');
+    like($missing, qr/\bdisk-transfer\b/, 'missing list keeps disk transfer');
+    like($missing, qr/\brestore-point\b/, 'missing list keeps restore points');
+    unlike($missing, qr/\bpublic-ip\b/, 'public IP is no longer missing');
 }
 
 {
@@ -282,11 +287,10 @@ sub run_cli {
         '--sub', '00000000-0000-0000-0000-000000000000',
         '--rg', 'rg1', '--name', 'd1', '--location', 'eastus', '--size-gb', '32');
     is($rc, 0, 'dry-run disk create does not need --rw');
-    like($out, qr/"complete":false/, 'unpriced disk is incomplete');
-    like($out, qr/"section":"disk"/, 'disk gap section');
-    like($out, qr/"added":"0\.000000"/, 'gap is not counted as a price');
-    like($out, qr/No rate table yet/, 'gap explains the missing rate');
-    like($out, qr/"size_gb":"32"/, 'dry-run keeps the size that a later rate will use');
+    like($out, qr/"section":"disk"/, 'disk section');
+    like($out, qr/"size_gb":"32"/, 'dry-run keeps the size that the rate uses');
+    unlike($out, qr/No rate table yet/, 'disk create no longer stops at an empty rate table');
+    unlike($out, qr/requires writes|write blocked/, 'disk dry-run did not hit the write gate');
 }
 
 {

@@ -100,12 +100,30 @@ AZCLI(1) - General Commands Manual
 \[**--vm**&nbsp;*name*]
 \[**--item-id**&nbsp;*id*]  
 **azcli**
+**backup&nbsp;jobs**
+\[**--sub**&nbsp;*id*]
+\[**--rg**&nbsp;*name*]
+\[**--vault**&nbsp;*name*]
+\[**--vm**&nbsp;*name*]  
+**azcli**
+**backup&nbsp;job**
+**--job-id**&nbsp;*id*  
+**azcli**
 \[**--rw**]
 **backup&nbsp;trigger**
 \[**--sub**&nbsp;*id*]
 \[**--vm**&nbsp;*name*]
 \[**--item-id**&nbsp;*id*]
 \[**--until**&nbsp;*snapshot|vault*]  
+**azcli**
+\[**--rw**]
+**backup&nbsp;restore**
+**--recovery-type**&nbsp;*restore-disks|alternate|original*
+\[**--point-id**&nbsp;*id*]
+\[**--point**&nbsp;*name*]
+**--source-vm**&nbsp;*id*
+**--region**&nbsp;*region*
+**--storage-account**&nbsp;*id*  
 **azcli**
 **nic&nbsp;list**  
 **azcli**
@@ -689,6 +707,59 @@ requires
 **--item-id**
 and does not call Azure.
 
+## backup jobs
+
+Lists Recovery Services jobs in one vault, or in every vault in the subscription.
+**--vm**
+keeps jobs whose friendly name matches that VM.
+The list does not include the task list.
+
+## backup job
+
+Reads one job by
+**--job-id**.
+The response includes the task list:
+Take Snapshot, Transfer data to vault, and Validate Backup.
+
+## backup restore
+
+Restores a Recovery Services recovery point.
+**--recovery-type**
+is required.
+There is no default.
+*restore-disks*
+writes the disks and does not replace the VM.
+*alternate*
+creates a different VM and requires
+**--target-vm**,
+**--target-rg**,
+**--vnet**,
+and
+**--subnet**,
+each an ARM id.
+*original*
+replaces the source VM.
+It does not take a target VM.
+**--source-vm**,
+**--region**,
+and
+**--storage-account**
+are ARM id, region, and storage-account id.
+**--dry-run**
+requires
+**--point-id**,
+or
+**--item-id**
+and
+**--point**,
+and does not call Azure.
+A 403 or AuthorizationFailed stops the command.
+The restore POST is not finished at HTTP 202.
+This is not
+**vm restorepoint**
+and not
+**snapshot create**.
+
 ## rest
 
 Send one ARM URL.
@@ -853,17 +924,24 @@ chooses the run-rate
 Free objects
 (resource groups, virtual networks, subnets, NSGs, rules, NICs, route tables, containers, and key listing)
 report zero.
-Compute, disks, disk snapshots, restore points, public IPs, storage usage, blobs, load balancers, NAT gateways, private endpoints, application gateways, Site Recovery, and raw
-**rest**
-are gaps until a rate is added.
-**vm power**
-with
-**--action** *stop*
-stays allocated, so its compute effect is unchanged.
+Public IPs, Linux VM sizes, managed-disk tiers, snapshot GiB, load balancers, NAT gateways, private endpoints, and Application Gateway Standard\_v2 or WAF\_v2
+read the public retail price when the object carries the sku, region, and size.
+A priced
+**--dry-run**
+reads that price list and does not call ARM.
+A deallocated VM has no compute charge.
+A VM with no power state is counted as allocated.
+**vm power stop**
+stays allocated, so the compute change is zero.
 **shutdown**
 and
 **deallocate**
 decrease compute.
+**vm power**
+does not read the VM, so its dry-run stays a gap unless the size and region are already known.
+Restore points, disk transfer, storage-account bytes, blobs, Site Recovery, and raw
+**rest**
+stay gaps.
 Disks and public IPs remain separate lines.
 Early totals are incomplete while any gap is present.
 A full-month run-rate will not equal a month-to-date Azure bill.
@@ -897,4 +975,4 @@ The **azcli** utility exits&#160;0 on success, and&#160;&gt;0 if an error occurs
 Project local tooling under
 *git/sw/azcli*.
 
-OpenBSD 8.0 - December 12, 2026 - AZCLI(1)
+OpenBSD 8.0 - December 13, 2026 - AZCLI(1)
