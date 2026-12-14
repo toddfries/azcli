@@ -45,6 +45,7 @@ An HTTP response with ExpiredAuthenticationToken refreshes the cached bearer onc
 `backup jobs` lists Recovery Services jobs. `backup job --job-id` reads one job, including its tasks. `backup restore` posts IaasVMRestoreRequest. `--recovery-type` is required. `original` overwrites the source VM. `restore-disks` does not replace it. Dry-run does not call Azure. A 403 stops. HTTP 202 is not finished.
 Retail prices cover public-ip, vm, vm-power, disk, snapshot, lb, nat, private-endpoint, and appgw when the sku, region, and size are present. restore-point, disk-transfer, storage-account, blob, asr, and rest stay gaps.
 `azcli vm diskio` prints once: a disk key, then one line of read and write operations and bytes per disk. Each of those four columns is 5 characters; values past 99999 scale as k=1000, M=1e6, G=1e9, T=1e12. `azcli vm diskio 1` repeats that line every minute. `azcli vm vmstat` does the same for Percentage CPU, available memory, and the summed disk counters.
+`vm diskio` and `vm vmstat` print every closed minute once. The row clock is `HH:MM:SS` UTC for the minute the IO happened. A `YYYY-MM-DD UTC` line and the column header repeat when the UTC day changes. A minute missing a rate waits while the next poll still covers it. A repeating interval sleeps N minutes and queries that sleep plus four minutes of overlap.
 Tenant resource names stay in gitignored `local/`.
 
 ## 2026-12-03 distribution

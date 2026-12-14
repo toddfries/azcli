@@ -495,20 +495,18 @@ A subnet or NSG in another resource group is included.
 
 ## vm diskio
 
-Prints host disk counters for one VM.
-With no
-*minutes*
-argument it prints once and exits.
-A positive
-*minutes*
-repeats that often, one new line per interval.
-Text prints a disk key, then one line whose columns are
+Prints each closed minute of host disk IO for one VM.
+Each line is that minute's average
 `r/s`,
 `w/s`,
 `rB/s`,
 and
 `wB/s`
-for each disk.
+for every managed disk.
+The clock at the left,
+`HH:MM:SS`,
+is the UTC minute the IO happened.
+A date line and the column header are printed for the first minute of each UTC day.
 Each column is five characters.
 A value past 99999 is scaled by thousands
 `(k)`,
@@ -518,29 +516,36 @@ billions
 `(G)`,
 or trillions
 `(T)`.
-The counters are Azure Monitor disk metrics at grain
+The rates are Azure Monitor disk metrics at grain
 `PT1M`.
+With no
+*minutes*
+argument the command prints the closed minutes in the current window and exits.
+A positive
+*minutes*
+repeats every N minutes.
+Each repeat loads the minutes since the previous ask, plus overlap for metrics that arrive late, and prints each closed minute once.
+A minute that is still missing a rate stays unprinted while the next ask will still include it.
+A zero is a published average of zero.
+A dash is a rate that was still empty when the minute had to be printed.
 
 ## vm vmstat
 
-Prints one row for the VM.
-With no
-*minutes*
-argument it prints once and exits.
-A positive
-*minutes*
-repeats that often.
+Prints one row per closed minute for the VM.
+The clock at the left is the UTC minute,
+`HH:MM:SS`.
+A date line and the column header are printed for the first minute of each UTC day.
 Columns are
 `Percentage CPU`,
-available memory bytes, and the same four disk counters summed across the VM's disks.
-A dash under
-`cpu%`
-or
-`availB`
-means Azure had not published that minute's average yet.
+available memory bytes, and the same four disk rates summed across the VM's disks.
+The minutes argument matches
+*vm diskio*:
+no argument prints the window once, and a positive number repeats every N minutes, printing each closed minute once.
+A row waits while CPU, memory, or a disk rate for that minute is still empty and the next ask will still include it.
+A dash means that series was still empty when the row was printed.
 The VM can still be running.
 A disk value of zero is a published average of zero.
-Available memory stays a dash when that metric is not published for the VM.
+Available memory stays a dash, and does not delay the row, when that metric is not published for the VM.
 
 ## vm wait
 
@@ -975,4 +980,4 @@ The **azcli** utility exits&#160;0 on success, and&#160;&gt;0 if an error occurs
 Project local tooling under
 *git/sw/azcli*.
 
-OpenBSD 8.0 - December 13, 2026 - AZCLI(1)
+OpenBSD 8.0 - December 14, 2026 - AZCLI(1)

@@ -128,8 +128,11 @@ like($text, qr/^1 os1 \(os\)$/m, 'disk key numbers the os disk');
 like($text, qr/^2 data0$/m, 'disk key numbers the data disk');
 my $line = Azure::Monitor::Metrics::format_diskio_line($report);
 is(scalar(() = $line =~ /\n/g), 1, 'disk values share one line');
+like($line, qr/^20:01:00 /, 'diskio line starts with the minute');
 like($line, qr/2\s+4\s+20\s+40\s+5\s+6\s+50\s+60/, 'both disks are on that line');
 like($text, qr/scale k=1000 M=1e6 G=1e9 T=1e12, each column 5/, 'legend names the scale');
+like($text, qr/^2026-12-11 UTC$/m, 'diskio date header');
+like($text, qr/time  HH:MM:SS UTC of that minute/, 'legend names the clock');
 
 is(Azure::Monitor::Metrics::_fit5(undef), '    -', 'missing value is five characters');
 is(Azure::Monitor::Metrics::_fit5(0), '    0', 'zero stays plain');
@@ -182,8 +185,118 @@ my $nomem = Azure::Monitor::Metrics::vmstat_report(
 ok(!defined $nomem->{samples}[0]{availableMemoryBytes}, 'missing memory stays empty');
 my $stext = Azure::Monitor::Metrics::format_vmstat_text($nomem);
 like($stext, qr/cpu%/, 'vmstat header');
+like($stext, qr/^HH:MM:SS /m, 'vmstat header names the clock');
+like($stext, qr/^2026-12-11 UTC$/m, 'vmstat date header');
+like($stext, qr/^20:01:00 /m, 'vmstat line starts with the minute');
 like($stext, qr/12\.50/, 'cpu prints a fraction');
 like($stext, qr/\s-\s/, 'missing memory prints a dash');
+ok(Azure::Monitor::Metrics::vmstat_sample_ready($stat->{samples}[0]), 'complete vmstat minute is ready');
+ok(Azure::Monitor::Metrics::vmstat_sample_ready($nomem->{samples}[0]),
+    'absent memory metric does not hold the row');
+my $vm_json = Azure::Monitor::Metrics::vmstat_report_rows($stat, $stat->{samples});
+ok(!exists $vm_json->{samples}[0]{disksReady}, 'json omits disk readiness');
+ok(!exists $vm_json->{samples}[0]{memExpected}, 'json omits memory expectation');
+is($vm_json->{samples}[0]{readOperations}, 7, 'json keeps the summed reads');
+
+is(Azure::Monitor::Metrics::query_minutes(undef), 1, 'one-shot asks for one minute');
+is(Azure::Monitor::Metrics::query_minutes(10), 11, 'repeat asks for the sleep plus one minute');
+ok(Azure::Monitor::Metrics::disk_fields_ready({
+    readOperations => 0, writeOperations => 0, readBytes => 0, writeBytes => 0,
+}), 'published zero is complete');
+ok(!Azure::Monitor::Metrics::disk_fields_ready({
+    readOperations => 1, writeOperations => 1, readBytes => 1,
+}), 'missing write bytes is incomplete');
+
+my $kept = Azure::Monitor::Metrics::disk_report(
+    vm => 'vm1', resourceGroup => 'rg', minutes => 1, keep => 'all',
+    disks => [
+        { name => 'os1', role => 'os', payload => $disk_payload },
+        { name => 'data0', role => 'data', lun => 0, payload => $data_payload },
+    ],
+);
+my $krows = Azure::Monitor::Metrics::diskio_rows($kept);
+is(scalar(@$krows), 2, 'both closed minutes are kept');
+is($krows->[0]{time}, $t1, 'older minute comes first');
+is($krows->[1]{time}, $t2, 'newer minute follows');
+ok($krows->[0]{ready} == 0, 'minute missing a disk waits');
+ok($krows->[1]{ready}, 'minute with every disk is ready');
+my $ktext = Azure::Monitor::Metrics::format_diskio_text($kept);
+like($ktext, qr/^20:00:00 /m, 'older minute is printed');
+like($ktext, qr/^20:01:00 /m, 'newer minute is printed');
+
+my $span_rows = [
+    { time => '2026-12-11T20:00:00Z', ready => 1, cells => [] },
+    { time => '2026-12-11T20:02:00Z', ready => 0, cells => [] },
+    { time => '2026-12-11T20:03:00Z', ready => 1, cells => [] },
+];
+my $poll = Azure::Monitor::Metrics::stamp_epoch('2026-12-11T20:05:30Z');
+my $emit = Azure::Monitor::Metrics::rows_to_emit(
+    $span_rows, now => $poll, follow => 1, ready => sub { $_[0]{ready} },
+);
+is(scalar(@$emit), 1, 'a fresh incomplete minute holds later minutes');
+is($emit->[0]{time}, '2026-12-11T20:00:00Z', 'the complete older minute is emitted');
+my $later = Azure::Monitor::Metrics::rows_to_emit(
+    $span_rows,
+    after => $emit->[0]{time},
+    now => Azure::Monitor::Metrics::stamp_epoch('2026-12-11T20:07:00Z'),
+    follow => 1,
+    ready => sub { $_[0]{ready} },
+);
+is(scalar(@$later), 2, 'the held minutes print once they age out');
+is($later->[0]{time}, '2026-12-11T20:02:00Z', 'aged partial prints before the next minute');
+my $once = Azure::Monitor::Metrics::rows_to_emit(
+    $span_rows, now => $poll, follow => 0, ready => sub { $_[0]{ready} },
+);
+is(scalar(@$once), 3, 'one shot prints every minute on hand');
+
+my $day_report = { disks => [ { name => 'os1', role => 'os' } ] };
+my $day_rows = [
+    { time => '2026-12-11T23:59:00Z', cells => [ {
+        readOperations => 1, writeOperations => 0, readBytes => 0, writeBytes => 0,
+    } ] },
+    { time => '2026-12-12T00:00:00Z', cells => [ {
+        readOperations => 4, writeOperations => 0, readBytes => 0, writeBytes => 0,
+    } ] },
+];
+my ($day_text, $day_date) = Azure::Monitor::Metrics::format_diskio_rows($day_report, $day_rows, '');
+like($day_text, qr/^2026-12-11 UTC\n/m, 'first day header');
+like($day_text, qr/^2026-12-12 UTC\n/m, 'day change prints the new date');
+is(scalar(() = $day_text =~ /r\/s   w\/s/g), 2, 'column header repeats on the new day');
+is($day_date, '2026-12-12', 'caller keeps the date already shown');
+my ($more, $more_date) = Azure::Monitor::Metrics::format_diskio_rows(
+    $day_report,
+    [ { time => '2026-12-12T00:01:00Z', cells => $day_rows->[1]{cells} } ],
+    $day_date,
+);
+unlike($more, qr/2026-12-12/, 'same day does not repeat the date');
+like($more, qr/^00:01:00 /m, 'later minute is only the row');
+is($more_date, '2026-12-12', 'date stays on the same day');
+
+my ($vday) = Azure::Monitor::Metrics::format_vmstat_rows([
+    { time => '2026-12-11T23:59:00Z', cpuPercent => 1, readOperations => 1,
+      writeOperations => 0, readBytes => 0, writeBytes => 0 },
+    { time => '2026-12-12T00:01:00Z', cpuPercent => 2, readOperations => 3,
+      writeOperations => 0, readBytes => 0, writeBytes => 0 },
+], '');
+like($vday, qr/^2026-12-11 UTC\n/m, 'vmstat first date');
+like($vday, qr/^2026-12-12 UTC\n/m, 'vmstat new date');
+is(scalar(() = $vday =~ /^HH:MM:SS /mg), 2, 'vmstat header repeats on the new day');
+like($vday, qr/^23:59:00 /m, 'vmstat keeps the minute it happened');
+
+my $lag = { %{ $stat->{samples}[0] }, time => '2026-12-11T20:04:00Z' };
+delete $lag->{cpuPercent};
+my $held = Azure::Monitor::Metrics::rows_to_emit(
+    [$lag], now => $poll, follow => 1,
+    ready => \&Azure::Monitor::Metrics::vmstat_sample_ready,
+);
+is(scalar(@$held), 0, 'fresh vmstat minute without cpu waits');
+my $forced = Azure::Monitor::Metrics::rows_to_emit(
+    [$lag],
+    now => Azure::Monitor::Metrics::stamp_epoch('2026-12-11T20:09:00Z'),
+    follow => 1,
+    ready => \&Azure::Monitor::Metrics::vmstat_sample_ready,
+);
+is($forced->[0]{time}, '2026-12-11T20:04:00Z', 'stale vmstat minute is printed');
 
 my $bin = "$FindBin::Bin/../bin/azcli";
 sub run_cli {

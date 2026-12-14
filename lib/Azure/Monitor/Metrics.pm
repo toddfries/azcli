@@ -22,6 +22,12 @@ use URI;
 # Azure Monitor metrics. Disk and VM platform metrics are sampled each minute.
 our $API = '2018-01-01';
 
+# Overlap a repeating poll keeps so a minute that is still missing a rate
+# can be filled in next time. timespan() adds three minutes. query_minutes()
+# asks for one more on a repeating interval, so the next poll still covers
+# a minute held back from this one.
+our $HOLD_SEC = 4 * 60;
+
 our $DISK_READ_OPS   = 'Composite Disk Read Operations/sec';
 our $DISK_WRITE_OPS  = 'Composite Disk Write Operations/sec';
 our $DISK_READ_BYTES = 'Composite Disk Read Bytes/sec';
@@ -45,6 +51,41 @@ sub iso_utc {
     my @t = gmtime($epoch);
     return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ',
         $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+}
+
+# One-shot asks for one minute. A repeating interval asks for the sleep
+# plus one minute; timespan() adds the rest of $HOLD_SEC.
+sub query_minutes {
+    my ($interval) = @_;
+    return 1 unless defined $interval && $interval =~ /\A[1-9]\d*\z/;
+    return $interval + 1;
+}
+
+sub _stamp_match {
+    my ($stamp) = @_;
+    return unless defined $stamp;
+    return unless $stamp =~ /\A(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?Z\z/;
+    return ($1, $2);
+}
+
+sub stamp_date {
+    my ($date) = _stamp_match($_[0]);
+    return $date;
+}
+
+sub stamp_hms {
+    my (undef, $hms) = _stamp_match($_[0]);
+    return $hms;
+}
+
+sub stamp_epoch {
+    my ($stamp) = @_;
+    my ($date, $hms) = _stamp_match($stamp);
+    return undef unless defined $date;
+    my ($y, $mo, $d) = split /-/, $date;
+    my ($h, $mi, $s) = split /:/, $hms;
+    require Time::Local;
+    return Time::Local::timegm($s, $mi, $h, $d, $mo - 1, $y);
 }
 
 # Look back a few extra minutes so the still-open bucket can be dropped
@@ -129,10 +170,21 @@ sub joined_samples {
     return \@rows;
 }
 
+sub disk_fields_ready {
+    my ($sample) = @_;
+    return 0 unless ref $sample eq 'HASH';
+    for my $field (qw(readOperations writeOperations readBytes writeBytes)) {
+        my $v = $sample->{$field};
+        return 0 unless defined $v && $v ne '';
+    }
+    return 1;
+}
+
 sub disk_report {
     my (%o) = @_;
     my $n = $o{minutes};
     croak "minutes required" unless defined $n && $n =~ /\A[1-9]\d*\z/;
+    my $keep = (defined $o{keep} && $o{keep} eq 'all') ? undef : $n;
     my @disks;
     for my $disk (@{ $o{disks} // [] }) {
         next unless ref $disk eq 'HASH';
@@ -140,7 +192,7 @@ sub disk_report {
             name    => $disk->{name} // '',
             role    => $disk->{role} // '',
             lun     => $disk->{lun},
-            samples => joined_samples($disk->{payload}, \@DISK_FIELDS, $n),
+            samples => joined_samples($disk->{payload}, \@DISK_FIELDS, $keep),
         };
     }
     return {
@@ -176,12 +228,25 @@ sub vmstat_report {
     }
     my %times = map { $_ => 1 } (keys %cpu, keys %mem, keys %at);
     my @times = sort keys %times;
-    if (@times > $n) {
+    my $keep_all = defined $o{keep} && $o{keep} eq 'all';
+    if (!$keep_all && @times > $n) {
         @times = @times[-$n .. -1];
     }
+    my $mem_expected = ref $o{mem} eq 'HASH' ? 1 : 0;
+    my $disk_list = $disks->{disks} // [];
     my @samples;
     for my $t (@times) {
         my $d = $at{$t};
+        my $disks_ready = 1;
+        for my $disk (@$disk_list) {
+            my $sample;
+            for my $s (@{ $disk->{samples} // [] }) {
+                next unless ref $s eq 'HASH' && ($s->{time} // '') eq $t;
+                $sample = $s;
+                last;
+            }
+            $disks_ready = 0 unless disk_fields_ready($sample);
+        }
         push @samples, {
             time                  => $t,
             cpuPercent            => $cpu{$t},
@@ -190,6 +255,8 @@ sub vmstat_report {
             writeOperations       => _sum_field($d, 'writeOperations'),
             readBytes             => _sum_field($d, 'readBytes'),
             writeBytes            => _sum_field($d, 'writeBytes'),
+            disksReady            => $disks_ready,
+            memExpected           => $mem_expected,
         };
     }
     return {
@@ -197,6 +264,113 @@ sub vmstat_report {
         interval      => 'PT1M',
         vm            => $o{vm} // '',
         resourceGroup => $o{resourceGroup} // '',
+        samples       => \@samples,
+    };
+}
+
+# Minutes still missing a rate stay out while the next poll can see them.
+# $rows are in time order. follow is true when another poll will run.
+# ready returns true when the row is complete enough to print.
+sub rows_to_emit {
+    my ($rows, %o) = @_;
+    my $after = $o{after} // '';
+    my $now = $o{now};
+    $now = time unless defined $now;
+    my $hold = $o{hold_sec};
+    $hold = $HOLD_SEC unless defined $hold;
+    my $cut = $now - $hold;
+    my $ready = $o{ready} // sub { 1 };
+    my @out;
+    for my $row (@{ $rows // [] }) {
+        next unless ref $row eq 'HASH';
+        my $t = $row->{time} // '';
+        next if $t eq '';
+        next if $after ne '' && ($t le $after);
+        my $epoch = stamp_epoch($t);
+        my $fresh = defined $epoch && $epoch >= $cut;
+        if ($o{follow} && !$ready->($row) && $fresh) {
+            last;
+        }
+        push @out, $row;
+    }
+    return \@out;
+}
+
+sub diskio_rows {
+    my ($report) = @_;
+    my $disks = $report->{disks} // [];
+    my %at;
+    for my $i (0 .. $#$disks) {
+        for my $sample (@{ $disks->[$i]{samples} // [] }) {
+            next unless ref $sample eq 'HASH' && defined $sample->{time} && $sample->{time} ne '';
+            $at{ $sample->{time} }[$i] = $sample;
+        }
+    }
+    my @rows;
+    for my $time (sort keys %at) {
+        my @cells;
+        my $ready = 1;
+        for my $i (0 .. $#$disks) {
+            my $cell = $at{$time}[$i] // {};
+            $ready = 0 unless disk_fields_ready($cell);
+            push @cells, $cell;
+        }
+        $ready = 0 unless @$disks;
+        push @rows, { time => $time, cells => \@cells, ready => $ready };
+    }
+    return \@rows;
+}
+
+sub vmstat_sample_ready {
+    my ($sample) = @_;
+    return 0 unless ref $sample eq 'HASH' && $sample->{disksReady};
+    return 0 unless defined $sample->{cpuPercent} && $sample->{cpuPercent} ne '';
+    if ($sample->{memExpected}) {
+        return 0 unless defined $sample->{availableMemoryBytes}
+            && $sample->{availableMemoryBytes} ne '';
+    }
+    return 1;
+}
+
+sub disk_report_rows {
+    my ($report, $rows) = @_;
+    my %want = map { ($_->{time} // '') => 1 } @{ $rows // [] };
+    my @disks;
+    for my $disk (@{ $report->{disks} // [] }) {
+        next unless ref $disk eq 'HASH';
+        my @samples = grep { $want{ $_->{time} // '' } } @{ $disk->{samples} // [] };
+        push @disks, {
+            name    => $disk->{name} // '',
+            role    => $disk->{role} // '',
+            lun     => $disk->{lun},
+            samples => \@samples,
+        };
+    }
+    return {
+        minutes       => $report->{minutes},
+        interval      => $report->{interval},
+        vm            => $report->{vm} // '',
+        resourceGroup => $report->{resourceGroup} // '',
+        disks         => \@disks,
+    };
+}
+
+sub vmstat_report_rows {
+    my ($report, $rows) = @_;
+    my @samples = map { {
+        time                 => $_->{time},
+        cpuPercent           => $_->{cpuPercent},
+        availableMemoryBytes => $_->{availableMemoryBytes},
+        readOperations       => $_->{readOperations},
+        writeOperations      => $_->{writeOperations},
+        readBytes            => $_->{readBytes},
+        writeBytes           => $_->{writeBytes},
+    } } @{ $rows // [] };
+    return {
+        minutes       => $report->{minutes},
+        interval      => $report->{interval},
+        vm            => $report->{vm} // '',
+        resourceGroup => $report->{resourceGroup} // '',
         samples       => \@samples,
     };
 }
@@ -274,10 +448,17 @@ sub _center {
     return (' ' x $left) . $text . (' ' x ($pad - $left));
 }
 
-sub _last_disk_sample {
-    my ($disk) = @_;
-    my $samples = $disk->{samples} // [];
-    return @$samples ? $samples->[-1] : {};
+sub _time_prefix {
+    my ($stamp) = @_;
+    my $hms = stamp_hms($stamp);
+    $hms = '??:??:??' unless defined $hms;
+    return $hms . ' ';
+}
+
+sub _day_banner {
+    my ($date) = @_;
+    return '' unless defined $date && length $date;
+    return $date . " UTC\n";
 }
 
 sub format_diskio_legend {
@@ -288,51 +469,82 @@ sub format_diskio_legend {
         "rB/s  read bytes/sec\n",
         "wB/s  write bytes/sec\n",
         "scale k=1000 M=1e6 G=1e9 T=1e12, each column 5\n",
+        "time  HH:MM:SS UTC of that minute\n",
         "\n",
         "Disk Key\n",
     );
     my $n = 0;
-    my @nums;
-    my @heads;
     for my $disk (@{ $report->{disks} // [] }) {
         $n++;
         my $name = $disk->{name} // '';
         $name .= ' (os)' if ($disk->{role} // '') eq 'os';
         push @lines, "$n $name\n";
+    }
+    return join('', @lines);
+}
+
+sub format_diskio_columns {
+    my ($report) = @_;
+    my @nums;
+    my @heads;
+    for my $disk (@{ $report->{disks} // [] }) {
+        my $n = @nums + 1;
         my $cells = _disk_cells({});
         push @nums, _center($n, length($cells));
         push @heads, sprintf('%5s %5s %5s %5s', 'r/s', 'w/s', 'rB/s', 'wB/s');
     }
-    push @lines, "\nDisks:\n";
-    push @lines, join('  ', @nums) . "\n" if @nums;
-    push @lines, join('  ', @heads) . "\n" if @heads;
+    my $pad = ' ' x length(_time_prefix('2000-01-01T00:00:00Z'));
+    my @lines = ("Disks:\n");
+    push @lines, $pad . join('  ', @nums) . "\n" if @nums;
+    push @lines, $pad . join('  ', @heads) . "\n" if @heads;
     return join('', @lines);
 }
 
 sub format_diskio_line {
-    my ($report) = @_;
-    my @groups;
-    for my $disk (@{ $report->{disks} // [] }) {
-        push @groups, _disk_cells(_last_disk_sample($disk));
+    my ($report, $row) = @_;
+    if (!ref $row) {
+        my $rows = diskio_rows($report);
+        $row = @$rows ? $rows->[-1] : undef;
     }
-    return join('  ', @groups) . "\n";
+    $row //= { time => '', cells => [] };
+    my @groups = map { _disk_cells($_) } @{ $row->{cells} // [] };
+    return _time_prefix($row->{time}) . join('  ', @groups) . "\n";
+}
+
+# $prev is the UTC date already printed. Returns the text and the new date.
+sub format_diskio_rows {
+    my ($report, $rows, $prev) = @_;
+    my $text = '';
+    my $date = defined $prev ? $prev : '';
+    for my $row (@{ $rows // [] }) {
+        my $d = stamp_date($row->{time}) // '';
+        if ($d ne $date) {
+            $text .= _day_banner($d);
+            $text .= format_diskio_columns($report);
+            $date = $d;
+        }
+        $text .= format_diskio_line($report, $row);
+    }
+    return ($text, $date);
 }
 
 sub format_diskio_text {
     my ($report) = @_;
-    return format_diskio_legend($report) . format_diskio_line($report);
+    my ($text) = format_diskio_rows($report, diskio_rows($report), '');
+    return format_diskio_legend($report) . $text;
 }
 
 sub format_vmstat_header {
-    return sprintf("%-20s  %8s  %12s  %8s  %8s  %10s  %10s\n",
-        'time', 'cpu%', 'availB', 'r/s', 'w/s', 'rB/s', 'wB/s');
+    return sprintf("%s %8s  %12s  %8s  %8s  %10s  %10s\n",
+        'HH:MM:SS', 'cpu%', 'availB', 'r/s', 'w/s', 'rB/s', 'wB/s');
 }
 
 sub format_vmstat_line {
     my ($s) = @_;
     $s //= {};
-    return sprintf("%-20s  %8s  %12s  %8s  %8s  %10s  %10s\n",
-        $s->{time} // '',
+    my $hms = stamp_hms($s->{time}) // '??:??:??';
+    return sprintf("%s %8s  %12s  %8s  %8s  %10s  %10s\n",
+        $hms,
         _num($s->{cpuPercent}),
         _num($s->{availableMemoryBytes}),
         _num($s->{readOperations}),
@@ -342,13 +554,26 @@ sub format_vmstat_line {
     );
 }
 
+sub format_vmstat_rows {
+    my ($rows, $prev) = @_;
+    my $text = '';
+    my $date = defined $prev ? $prev : '';
+    for my $row (@{ $rows // [] }) {
+        my $d = stamp_date($row->{time}) // '';
+        if ($d ne $date) {
+            $text .= _day_banner($d);
+            $text .= format_vmstat_header();
+            $date = $d;
+        }
+        $text .= format_vmstat_line($row);
+    }
+    return ($text, $date);
+}
+
 sub format_vmstat_text {
     my ($report) = @_;
-    my @lines = format_vmstat_header();
-    for my $s (@{ $report->{samples} // [] }) {
-        push @lines, format_vmstat_line($s);
-    }
-    return join('', @lines);
+    my ($text) = format_vmstat_rows($report->{samples}, '');
+    return $text;
 }
 
 1;

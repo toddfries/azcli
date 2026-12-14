@@ -11,8 +11,14 @@ names: Percentage CPU, Available Memory Bytes
 # cli
 azcli vm diskio [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
 azcli vm vmstat [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
-# Omit MINUTES to print once. MINUTES repeats every N minutes. GET only.
-# diskio text: disk key once, then one line of r/s w/s rB/s wB/s per disk.
+# Omit MINUTES to print the closed minutes in the window. MINUTES repeats every N minutes.
+# Each poll asks for N+1 minutes. timespan adds 3 minutes (HOLD_SEC is 4 minutes).
+# Print every closed minute once, oldest first. Hold a minute that is still missing a
+# rate while its timestamp is within HOLD_SEC of now. A published 0 is printed.
+# diskio text: disk key once. `YYYY-MM-DD UTC` and the column header on each new day.
+# Each row starts HH:MM:SS (the minute the IO happened), then r/s w/s rB/s wB/s per disk.
 # each of those four columns is 5 characters. Past 99999: k=1000 M=1e6 G=1e9 T=1e12.
+# vmstat text: same date header and HH:MM:SS. cpu%, availB, and the four rates summed.
+# Memory that the VM does not publish stays a dash and does not hold the row.
 src: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/supported-metrics/microsoft-compute-disks-metrics
 src: https://learn.microsoft.com/en-us/azure/azure-monitor/reference/supported-metrics/microsoft-compute-virtualmachines-metrics
