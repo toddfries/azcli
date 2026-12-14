@@ -30,6 +30,7 @@ use Azure::Network::NIC;
 use Azure::Compute::VM;
 use Azure::Compute::Related;
 use Azure::Inventory::Https;
+use Azure::Inventory::Machine;
 use Azure::Compute::RestorePoint;
 use Azure::Vmcli::Names;
 use Azure::Vmcli::State;
@@ -201,6 +202,12 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli group list|get|create|delete
   azcli resource list [--rg NAME] [--type TYPE|PREFIX] [--location LOC]
   azcli inventory https [--sub ID] [--format json|text]
+  azcli inventory software [--sub ID] [--location LOC] [--rg RG] [--name VM]
+                    [--format json|text]
+                    # Defender software inventory. No filter lists the subscription.
+  azcli inventory oslevel [--sub ID] [--location LOC] [--rg RG] [--name VM]
+                    [--format json|text]
+                    # Guest OS name and version, plus the image the VM was created from.
   azcli disk list|get|create|delete|grant-access|revoke-access|upload|download
   azcli snapshot list|get|create|delete|download
                     # disk snapshot (Microsoft.Compute/snapshots), not vm restorepoint
@@ -1982,7 +1989,67 @@ sub cmd_inventory {
     if ($subcmd eq 'https') {
         return inventory_https(@_);
     }
-    die "usage: azcli inventory https [--sub ID] [--format json|text]\n";
+    if ($subcmd eq 'software') {
+        return inventory_software(@_);
+    }
+    if ($subcmd eq 'oslevel') {
+        return inventory_oslevel(@_);
+    }
+    die "usage: azcli inventory https|software|oslevel ...\n";
+}
+
+sub _inventory_opts {
+    my ($args) = @_;
+    my $o = opts($args,
+        spec     => [qw(sub=s location=s rg=s name=s format=s)],
+        init     => { format => 'json' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my $format = lc($o->{format} // 'json');
+    die "invalid --format '$format' (json|text)\n" unless $format =~ /^(json|text)$/;
+    $o->{format} = $format;
+    return $o;
+}
+
+sub inventory_software {
+    my $o = _inventory_opts(\@_);
+    my $pin = $o->{'api-version'};
+    local $Azure::Inventory::Machine::SOFTWARE_API = Azure::Opts::api_pin(
+        $Azure::Inventory::Machine::SOFTWARE_API, $pin);
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin($Azure::Compute::VM::API, $pin);
+    my $report = eval {
+        Azure::Inventory::Machine::walk_software(token(), $o->{sub},
+            location => $o->{location}, rg => $o->{rg}, name => $o->{name});
+    };
+    if ($@) {
+        warn "inventory software failed: $@";
+        exit 1;
+    }
+    if ($o->{format} eq 'text') {
+        print Azure::Inventory::Machine::format_software_text($report);
+        return;
+    }
+    out_json($report);
+}
+
+sub inventory_oslevel {
+    my $o = _inventory_opts(\@_);
+    local $Azure::Compute::VM::API = Azure::Opts::api_pin(
+        $Azure::Compute::VM::API, $o->{'api-version'});
+    my $report = eval {
+        Azure::Inventory::Machine::walk_oslevel(token(), $o->{sub},
+            location => $o->{location}, rg => $o->{rg}, name => $o->{name});
+    };
+    if ($@) {
+        warn "inventory oslevel failed: $@";
+        exit 1;
+    }
+    if ($o->{format} eq 'text') {
+        print Azure::Inventory::Machine::format_oslevel_text($report);
+        return;
+    }
+    out_json($report);
 }
 
 sub inventory_https {

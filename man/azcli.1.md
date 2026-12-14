@@ -156,6 +156,20 @@ AZCLI(1) - General Commands Manual
 \[**--sub**&nbsp;*id*]
 \[**--format**&nbsp;*json|text*]  
 **azcli**
+**inventory&nbsp;software**
+\[**--sub**&nbsp;*id*]
+\[**--location**&nbsp;*region*]
+\[**--rg**&nbsp;*name*]
+\[**--name**&nbsp;*vm*]
+\[**--format**&nbsp;*json|text*]  
+**azcli**
+**inventory&nbsp;oslevel**
+\[**--sub**&nbsp;*id*]
+\[**--location**&nbsp;*region*]
+\[**--rg**&nbsp;*name*]
+\[**--name**&nbsp;*vm*]
+\[**--format**&nbsp;*json|text*]  
+**azcli**
 **vm&nbsp;wait**
 **--rg**&nbsp;*name*
 **--name**&nbsp;*vm*
@@ -480,6 +494,71 @@ JSON is an object with
 and
 **nsg**.
 Text prints those two sections.
+
+## inventory software
+
+Lists installed software reported by Defender for Cloud for the
+virtual machines in the subscription.
+With no filter every reported package is listed.
+**--location**,
+**--rg**,
+and
+**--name**
+keep one region, one resource group, or one VM name.
+A VM name that exists in more than one resource group is listed once
+for each match unless
+**--rg**
+is set too.
+The list is
+`Microsoft.Security/softwareInventories`
+at API
+`2021-05-01-preview`.
+An empty list means that collection has no rows.
+It does not mean the guest has no packages.
+Machine Configuration inventory is a Resource Graph query and is not
+this command.
+JSON rows have
+**vm**,
+**resourceGroup**,
+**location**,
+**software**,
+**version**,
+**vendor**,
+and
+**osPlatform**.
+Text prints those columns.
+
+## inventory oslevel
+
+Lists the operating system level of each virtual machine.
+**osName**
+and
+**osVersion**
+come from the VM instance view, which the guest agent reports.
+**osType**
+is Linux or Windows on the OS disk.
+**image**
+is the marketplace image
+(publisher:offer:sku:version)
+or the custom image name.
+These are not on the short
+**vm list**
+or
+**vm get**
+record.
+**vm status**
+prints
+**osName**
+in its OS column and does not print the version.
+With no filter every VM in the subscription is listed.
+**--location**,
+**--rg**,
+and
+**--name**
+narrow that list the same way as
+**inventory software**.
+A VM whose agent has not reported a version still appears, with that
+field empty.
 
 ## vm resources
 

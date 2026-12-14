@@ -26,8 +26,10 @@ online: running starting
 offline: deallocated stopped stopping deallocating
 # azcli
 vm status [--location] [--rg] [--power online|offline|running|deallocated|all]
-  default --format text (watch-friendly table)
-vm list --status | vm get --status  # attach runtime to inventory
+  default --format text (watch-friendly table). OS column is osName, not osVersion.
+vm list --status | vm get --status  # attach runtime to inventory. slim copies osName only with --status.
+# osType and imageReference are on the VM model. vm list / vm get slim omit them.
+# inventory oslevel prints osType, osName, osVersion, and image.
 # READ-ONLY
 src: https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/instance-view
 src: https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/list-all

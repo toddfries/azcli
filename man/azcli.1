@@ -155,6 +155,20 @@
 .Op Fl -sub Ar id
 .Op Fl -format Ar json|text
 .Nm
+.Cm inventory software
+.Op Fl -sub Ar id
+.Op Fl -location Ar region
+.Op Fl -rg Ar name
+.Op Fl -name Ar vm
+.Op Fl -format Ar json|text
+.Nm
+.Cm inventory oslevel
+.Op Fl -sub Ar id
+.Op Fl -location Ar region
+.Op Fl -rg Ar name
+.Op Fl -name Ar vm
+.Op Fl -format Ar json|text
+.Nm
 .Cm vm wait
 .Fl -rg Ar name
 .Fl -name Ar vm
@@ -438,6 +452,67 @@ JSON is an object with
 and
 .Sy nsg .
 Text prints those two sections.
+.Ss inventory software
+Lists installed software reported by Defender for Cloud for the
+virtual machines in the subscription.
+With no filter every reported package is listed.
+.Fl -location ,
+.Fl -rg ,
+and
+.Fl -name
+keep one region, one resource group, or one VM name.
+A VM name that exists in more than one resource group is listed once
+for each match unless
+.Fl -rg
+is set too.
+The list is
+.Li Microsoft.Security/softwareInventories
+at API
+.Li 2021-05-01-preview .
+An empty list means that collection has no rows.
+It does not mean the guest has no packages.
+Machine Configuration inventory is a Resource Graph query and is not
+this command.
+JSON rows have
+.Sy vm ,
+.Sy resourceGroup ,
+.Sy location ,
+.Sy software ,
+.Sy version ,
+.Sy vendor ,
+and
+.Sy osPlatform .
+Text prints those columns.
+.Ss inventory oslevel
+Lists the operating system level of each virtual machine.
+.Sy osName
+and
+.Sy osVersion
+come from the VM instance view, which the guest agent reports.
+.Sy osType
+is Linux or Windows on the OS disk.
+.Sy image
+is the marketplace image
+.Pq publisher:offer:sku:version
+or the custom image name.
+These are not on the short
+.Cm vm list
+or
+.Cm vm get
+record.
+.Cm vm status
+prints
+.Sy osName
+in its OS column and does not print the version.
+With no filter every VM in the subscription is listed.
+.Fl -location ,
+.Fl -rg ,
+and
+.Fl -name
+narrow that list the same way as
+.Cm inventory software .
+A VM whose agent has not reported a version still appears, with that
+field empty.
 .Ss vm resources
 Lists the ARM resources tied to one VM.
 That is the VM, its NICs, each NIC subnet and that subnet's vnet, NSG,
