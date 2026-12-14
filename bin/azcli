@@ -30,6 +30,7 @@ use Azure::Network::NIC;
 use Azure::Compute::VM;
 use Azure::Compute::Related;
 use Azure::Inventory::Https;
+use Azure::Inventory::Ip;
 use Azure::Inventory::Machine;
 use Azure::Compute::RestorePoint;
 use Azure::Vmcli::Names;
@@ -208,6 +209,10 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli inventory oslevel [--sub ID] [--location LOC] [--rg RG] [--name VM]
                     [--format json|text]
                     # One instance view GET per remaining VM: guest OS name, version, and image.
+  azcli inventory ip [--sub ID] [--include LIST] [--format json|text]
+                    # One address per line: NIC, VM, and every designation that fits.
+                    # --include is public,private,prefix,vm,vng,fw,nat,lb,appgw,pe,bastion.
+                    # A row is kept when it matches any named designation.
   azcli disk list|get|create|delete|grant-access|revoke-access|upload|download
   azcli snapshot list|get|create|delete|download
                     # disk snapshot (Microsoft.Compute/snapshots), not vm restorepoint
@@ -1995,7 +2000,10 @@ sub cmd_inventory {
     if ($subcmd eq 'oslevel') {
         return inventory_oslevel(@_);
     }
-    die "usage: azcli inventory https|software|oslevel ...\n";
+    if ($subcmd eq 'ip') {
+        return inventory_ip(@_);
+    }
+    die "usage: azcli inventory https|software|oslevel|ip ...\n";
 }
 
 sub _inventory_opts {
@@ -2047,6 +2055,32 @@ sub inventory_oslevel {
     }
     if ($o->{format} eq 'text') {
         print Azure::Inventory::Machine::format_oslevel_text($report);
+        return;
+    }
+    out_json($report);
+}
+
+sub inventory_ip {
+    my $o = opts(\@_,
+        spec     => [qw(sub=s include=s@ format=s)],
+        init     => { format => 'json' },
+        need     => ['sub'],
+        defaults => { sub => default_sub() },
+    );
+    my $format = lc($o->{format} // 'json');
+    die "invalid --format '$format' (json|text)\n" unless $format =~ /^(json|text)$/;
+    my $include = Azure::Inventory::Ip::parse_include(@{ $o->{include} // [] });
+    local $Azure::Inventory::Ip::API = Azure::Opts::api_pin(
+        $Azure::Inventory::Ip::API, $o->{'api-version'});
+    my $report = eval {
+        Azure::Inventory::Ip::walk_ip(token(), $o->{sub}, include => $include);
+    };
+    if ($@) {
+        warn "inventory ip failed: $@";
+        exit 1;
+    }
+    if ($format eq 'text') {
+        print Azure::Inventory::Ip::format_ip_text($report);
         return;
     }
     out_json($report);

@@ -169,6 +169,11 @@
 .Op Fl -name Ar vm
 .Op Fl -format Ar json|text
 .Nm
+.Cm inventory ip
+.Op Fl -sub Ar id
+.Op Fl -include Ar list
+.Op Fl -format Ar json|text
+.Nm
 .Cm vm wait
 .Fl -rg Ar name
 .Fl -name Ar vm
@@ -517,6 +522,62 @@ A VM whose agent has not reported still appears, with
 and
 .Sy osVersion
 empty.
+.Ss inventory ip
+Lists each allocated address in the subscription, one per line.
+A private address comes from a NIC, a load balancer frontend, an
+application gateway frontend, a virtual network gateway, or a firewall.
+A public address comes from a public IP resource.
+A public IP prefix is one line for the prefix.
+.Sy NIC
+and
+.Sy VM
+are filled when the address is on a NIC.
+.Sy VM
+is the virtual machine attached to that NIC.
+.Sy ATTACHED
+names the other objects that hold the address:
+.Li pip:name ,
+.Li nat:name ,
+.Li fw:name ,
+and the same form for
+.Li vng ,
+.Li lb ,
+.Li appgw ,
+.Li pe ,
+.Li bastion ,
+and
+.Li prefix .
+.Sy INCLUDES
+lists every designation that fits that address.
+More than one designation can fit.
+The designations are
+.Li public ,
+.Li private ,
+.Li prefix ,
+.Li vm ,
+.Li vng ,
+.Li fw ,
+.Li nat ,
+.Li lb ,
+.Li appgw ,
+.Li pe ,
+and
+.Li bastion .
+.Li nat
+is a NAT gateway.
+A private address in a subnet that uses a NAT gateway carries
+.Li nat
+as well.
+A load balancer inbound NAT rule is
+.Li lb .
+.Fl -include
+takes a comma-separated list and may be repeated.
+A row is listed when it carries any named designation.
+The includes column still lists every designation on that address.
+With no
+.Fl -include
+every allocated address is listed.
+An address that has not been allocated is omitted.
 .Ss vm resources
 Lists the ARM resources tied to one VM.
 That is the VM, its NICs, each NIC subnet and that subnet's vnet, NSG,

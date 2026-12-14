@@ -170,6 +170,11 @@ AZCLI(1) - General Commands Manual
 \[**--name**&nbsp;*vm*]
 \[**--format**&nbsp;*json|text*]  
 **azcli**
+**inventory&nbsp;ip**
+\[**--sub**&nbsp;*id*]
+\[**--include**&nbsp;*list*]
+\[**--format**&nbsp;*json|text*]  
+**azcli**
 **vm&nbsp;wait**
 **--rg**&nbsp;*name*
 **--name**&nbsp;*vm*
@@ -563,6 +568,64 @@ A VM whose agent has not reported still appears, with
 and
 **osVersion**
 empty.
+
+## inventory ip
+
+Lists each allocated address in the subscription, one per line.
+A private address comes from a NIC, a load balancer frontend, an
+application gateway frontend, a virtual network gateway, or a firewall.
+A public address comes from a public IP resource.
+A public IP prefix is one line for the prefix.
+**NIC**
+and
+**VM**
+are filled when the address is on a NIC.
+**VM**
+is the virtual machine attached to that NIC.
+**ATTACHED**
+names the other objects that hold the address:
+`pip:name`,
+`nat:name`,
+`fw:name`,
+and the same form for
+`vng`,
+`lb`,
+`appgw`,
+`pe`,
+`bastion`,
+and
+`prefix`.
+**INCLUDES**
+lists every designation that fits that address.
+More than one designation can fit.
+The designations are
+`public`,
+`private`,
+`prefix`,
+`vm`,
+`vng`,
+`fw`,
+`nat`,
+`lb`,
+`appgw`,
+`pe`,
+and
+`bastion`.
+`nat`
+is a NAT gateway.
+A private address in a subnet that uses a NAT gateway carries
+`nat`
+as well.
+A load balancer inbound NAT rule is
+`lb`.
+**--include**
+takes a comma-separated list and may be repeated.
+A row is listed when it carries any named designation.
+The includes column still lists every designation on that address.
+With no
+**--include**
+every allocated address is listed.
+An address that has not been allocated is omitted.
 
 ## vm resources
 
