@@ -30,6 +30,8 @@ vm status [--location] [--rg] [--power online|offline|running|deallocated|all]
 vm list --status | vm get --status  # attach runtime to inventory. slim copies osName only with --status.
 # osType and imageReference are on the VM model. vm list / vm get slim omit them.
 # inventory oslevel prints osType, osName, osVersion, and image.
+# It GETs instanceView once per VM left after location, rg, and name filters.
+# statusOnly is the vm status path and does not supply osName or osVersion.
 # READ-ONLY
 src: https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/instance-view
 src: https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/list-all

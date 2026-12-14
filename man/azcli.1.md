@@ -534,7 +534,7 @@ Lists the operating system level of each virtual machine.
 **osName**
 and
 **osVersion**
-come from the VM instance view, which the guest agent reports.
+come from that VM's instance view, which the guest agent reports.
 **osType**
 is Linux or Windows on the OS disk.
 **image**
@@ -557,8 +557,12 @@ and
 **--name**
 narrow that list the same way as
 **inventory software**.
-A VM whose agent has not reported a version still appears, with that
-field empty.
+Each remaining VM is one instance view GET.
+A VM whose agent has not reported still appears, with
+**osName**
+and
+**osVersion**
+empty.
 
 ## vm resources
 

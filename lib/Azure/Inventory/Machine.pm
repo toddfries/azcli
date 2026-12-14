@@ -189,25 +189,51 @@ sub walk_software {
     return software_report($sub, $items, $vms, %opt);
 }
 
+# Models that match location, resource group, and name. Instance view is
+# read only for these. statusOnly omits guest osName and osVersion.
+sub oslevel_targets {
+    my ($vms, %opt) = @_;
+    my @rows;
+    for my $vm (@{ $vms // [] }) {
+        next unless ref $vm eq 'HASH';
+        push @rows, {
+            vm            => $vm->{name} // '',
+            resourceGroup => Azure::Compute::VM::resource_group_from_id($vm->{id} // ''),
+            location      => $vm->{location} // '',
+            _vm           => $vm,
+        };
+    }
+    return [ map { $_->{_vm} } @{ _keep(\@rows, %opt) } ];
+}
+
 sub walk_oslevel {
     my ($token, $sub, %opt) = @_;
     croak "subscription required" unless defined $sub && length $sub;
-    my ($vms, $status);
+    my $vms;
     if (length($opt{rg} // '') && length($opt{name} // '')) {
-        my $vm = Azure::Compute::VM::get($token, $sub, $opt{rg}, $opt{name});
-        my $iv = Azure::Compute::VM::instance_view($token, $sub, $opt{rg}, $opt{name});
-        $vms = [ $vm ];
-        $status = [ {
-            id => $vm->{id},
-            properties => { instanceView => $iv },
-        } ];
+        $vms = [ Azure::Compute::VM::get($token, $sub, $opt{rg}, $opt{name}) ];
+    } elsif (length($opt{rg} // '')) {
+        $vms = Azure::Compute::VM::list_rg($token, $sub, $opt{rg});
     } else {
-        $vms = length($opt{rg} // '')
-            ? Azure::Compute::VM::list_rg($token, $sub, $opt{rg})
-            : Azure::Compute::VM::list_subscription($token, $sub);
-        $status = Azure::Compute::VM::list_status_subscription($token, $sub);
+        $vms = Azure::Compute::VM::list_subscription($token, $sub);
     }
-    return oslevel_report($sub, $vms, $status, %opt);
+    $vms = [] unless ref $vms eq 'ARRAY';
+    $vms = oslevel_targets($vms, %opt);
+    my @status;
+    for my $vm (@$vms) {
+        my $rg = Azure::Compute::VM::resource_group_from_id($vm->{id} // '');
+        my $name = $vm->{name} // '';
+        my $iv = {};
+        if (length $rg && length $name) {
+            $iv = Azure::Compute::VM::instance_view($token, $sub, $rg, $name);
+            $iv = {} unless ref $iv eq 'HASH';
+        }
+        push @status, {
+            id => $vm->{id} // '',
+            properties => { instanceView => $iv },
+        };
+    }
+    return oslevel_report($sub, $vms, \@status, %opt);
 }
 
 sub _cell {

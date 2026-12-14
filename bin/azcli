@@ -207,7 +207,7 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
                     # Defender software inventory. No filter lists the subscription.
   azcli inventory oslevel [--sub ID] [--location LOC] [--rg RG] [--name VM]
                     [--format json|text]
-                    # Guest OS name and version, plus the image the VM was created from.
+                    # One instance view GET per remaining VM: guest OS name, version, and image.
   azcli disk list|get|create|delete|grant-access|revoke-access|upload|download
   azcli snapshot list|get|create|delete|download
                     # disk snapshot (Microsoft.Compute/snapshots), not vm restorepoint

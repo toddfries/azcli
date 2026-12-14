@@ -488,7 +488,7 @@ Lists the operating system level of each virtual machine.
 .Sy osName
 and
 .Sy osVersion
-come from the VM instance view, which the guest agent reports.
+come from that VM's instance view, which the guest agent reports.
 .Sy osType
 is Linux or Windows on the OS disk.
 .Sy image
@@ -511,8 +511,12 @@ and
 .Fl -name
 narrow that list the same way as
 .Cm inventory software .
-A VM whose agent has not reported a version still appears, with that
-field empty.
+Each remaining VM is one instance view GET.
+A VM whose agent has not reported still appears, with
+.Sy osName
+and
+.Sy osVersion
+empty.
 .Ss vm resources
 Lists the ARM resources tied to one VM.
 That is the VM, its NICs, each NIC subnet and that subnet's vnet, NSG,

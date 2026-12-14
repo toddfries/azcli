@@ -4,7 +4,8 @@ software: GET /subscriptions/{sub}/providers/Microsoft.Security/softwareInventor
 software one vm: GET /subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/virtualMachines/{name}/providers/Microsoft.Security/softwareInventories?api-version=2021-05-01-preview
 # id path carries the VM. properties: softwareName version vendor osPlatform
 # location is joined from the VM record. non-VM ids are skipped.
-# oslevel: model list plus statusOnly (or one VM GET and instanceView).
+# oslevel: VM list, or one VM GET when both rg and name are set.
+# Then one instanceView GET per remaining VM. statusOnly omits osName and osVersion.
 os: properties.storageProfile.osDisk.osType
 image: properties.storageProfile.imageReference publisher:offer:sku:version, else image id name
 guest: instanceView osName osVersion
