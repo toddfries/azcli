@@ -182,11 +182,12 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli vm list|get|status|compare|nics|disks|resources|wait|power|restorepoint|create|diskio|vmstat ...
   azcli vm resources [--sub ID] --rg NAME --name VM [--format json|text]
   azcli vm diskio [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
+                    # Omit MINUTES to print one line per closed minute.
+                    # MINUTES prints one line every N minutes and repeats every N minutes.
+                    # Rates are averages. rB and wB are bytes read and written in the interval.
+  azcli vm vmstat [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
                     # Omit MINUTES to print the closed minutes on hand.
                     # MINUTES repeats every N minutes and prints each new minute.
-                    # Text: UTC date header, HH:MM:SS, then r/s w/s rB/s wB/s per disk.
-  azcli vm vmstat [MINUTES] [--sub ID] [--rg RG] --name VM [--format text|json]
-                    # Same minutes rule as vm diskio.
                     # cpu%, available memory, and the disk counters summed.
   azcli vm nics   [--sub ID] --rg NAME --name VM [--format text|json]
   azcli vm wait   [--sub ID] --rg NAME --name VM
@@ -701,8 +702,9 @@ sub _vm_load_disks {
     return \@loaded;
 }
 
-# Print each closed minute once. A minute missing a rate waits while the
-# next poll still covers it. interval 0 prints the minutes on hand and exits.
+# Print each ready row once. A row that is not ready waits while the next
+# poll still covers its hold stamp (the row time when hold is unset).
+# interval 0 prints the rows on hand and exits.
 sub _vm_follow {
     my (%o) = @_;
     my $interval = $o{interval} || 0;
@@ -760,6 +762,7 @@ sub vm_diskio {
     _vm_metric_fail('diskio', $@) if $@;
     my $rg = Azure::Compute::VM::resource_group_from_id($vm->{id} // '');
     my $qmin = Azure::Monitor::Metrics::query_minutes($interval);
+    my $span = $interval || 1;
     my $names = Azure::Compute::VM::managed_disk_list($vm);
     die "vm " . ($vm->{name} // '') . " has no managed disks\n" unless @$names;
     my $legend = '';
@@ -784,9 +787,15 @@ sub vm_diskio {
         format => $format,
         legend => $legend,
         fetch => $fetch,
-        rows => \&Azure::Monitor::Metrics::diskio_rows,
+        rows => sub {
+            my ($report) = @_;
+            return Azure::Monitor::Metrics::diskio_interval_rows(
+                Azure::Monitor::Metrics::diskio_rows($report),
+                $span,
+            );
+        },
         ready => sub { $_[0]{ready} },
-        json => \&Azure::Monitor::Metrics::disk_report_rows,
+        json => \&Azure::Monitor::Metrics::diskio_interval_report,
         text => \&Azure::Monitor::Metrics::format_diskio_rows,
     );
 }

@@ -129,10 +129,13 @@ like($text, qr/^2 data0$/m, 'disk key numbers the data disk');
 my $line = Azure::Monitor::Metrics::format_diskio_line($report);
 is(scalar(() = $line =~ /\n/g), 1, 'disk values share one line');
 like($line, qr/^20:01:00 /, 'diskio line starts with the minute');
-like($line, qr/2\s+4\s+20\s+40\s+5\s+6\s+50\s+60/, 'both disks are on that line');
+like($line, qr/2\s+4\s+20\s+40\s+1200\s+2400\s+5\s+6\s+50\s+60\s+3000\s+3600/,
+    'both disks include the minute byte totals');
 like($text, qr/scale k=1000 M=1e6 G=1e9 T=1e12, each column 5/, 'legend names the scale');
 like($text, qr/^2026-12-11 UTC$/m, 'diskio date header');
-like($text, qr/time  HH:MM:SS UTC of that minute/, 'legend names the clock');
+like($text, qr/time  HH:MM:SS UTC start of the interval/, 'legend names the clock');
+like($text, qr/^rB    read bytes in the interval/m, 'legend names read bytes');
+like($text, qr/^wB    write bytes in the interval/m, 'legend names write bytes');
 
 is(Azure::Monitor::Metrics::_fit5(undef), '    -', 'missing value is five characters');
 is(Azure::Monitor::Metrics::_fit5(0), '    0', 'zero stays plain');
@@ -151,8 +154,9 @@ my $wide = Azure::Monitor::Metrics::_disk_cells({
     readBytes => 156988,
     writeBytes => 12.5,
 });
-my $head = sprintf('%5s %5s %5s %5s', 'r/s', 'w/s', 'rB/s', 'wB/s');
-is($wide, '  614   497  157k 12.50', 'scaled disk cells');
+my $head = sprintf('%5s %5s %5s %5s %5s %5s', 'r/s', 'w/s', 'rB/s', 'wB/s', 'rB', 'wB');
+is(Azure::Monitor::Metrics::_disk_head(), $head, 'header names the byte totals');
+is($wide, '  614   497  157k 12.50     -     -', 'scaled disk cells');
 is(length($wide), length($head), 'header width matches a scaled disk');
 is(length(Azure::Monitor::Metrics::_disk_cells({})), length($head),
     'empty disk matches the header');
@@ -297,6 +301,133 @@ my $forced = Azure::Monitor::Metrics::rows_to_emit(
     ready => \&Azure::Monitor::Metrics::vmstat_sample_ready,
 );
 is($forced->[0]{time}, '2026-12-11T20:04:00Z', 'stale vmstat minute is printed');
+
+sub _io_cell {
+    my ($r, $w, $rb, $wb) = @_;
+    return {
+        readOperations => $r,
+        writeOperations => $w,
+        readBytes => $rb,
+        writeBytes => $wb,
+    };
+}
+
+sub _io_minute {
+    my ($time, $ready, @cells) = @_;
+    return { time => $time, ready => $ready, cells => \@cells };
+}
+
+my $w0 = Azure::Monitor::Metrics::stamp_epoch('2026-12-11T20:00:00Z');
+my @vary;
+for my $i (0 .. 9) {
+    my $r = $i < 5 ? 10 : 30;
+    my $rb = $i < 5 ? 0 : 200;
+    push @vary, _io_minute(
+        Azure::Monitor::Metrics::iso_utc($w0 + $i * 60),
+        1, _io_cell($r, 1, $rb, 2),
+    );
+}
+my $full = Azure::Monitor::Metrics::diskio_interval_rows(\@vary, 10);
+is(scalar(@$full), 1, 'ten minutes are one interval');
+is($full->[0]{time}, '2026-12-11T20:00:00Z', 'interval clock is the window start');
+is($full->[0]{hold}, '2026-12-11T20:09:00Z', 'hold is the last minute of the window');
+ok($full->[0]{ready}, 'a full interval is ready');
+is($full->[0]{span}, 10, 'interval records its span');
+is($full->[0]{cells}[0]{readOperations}, 20, 'r/s averages the minutes');
+is($full->[0]{cells}[0]{writeOperations}, 1, 'w/s averages the minutes');
+is($full->[0]{cells}[0]{readBytes}, 100, 'rB/s averages the minutes');
+is($full->[0]{cells}[0]{readTotal}, 60000, 'rB sums published rates times 60');
+is($full->[0]{cells}[0]{writeTotal}, 1200, 'wB sums published rates times 60');
+
+my @follow;
+for my $i (0 .. 9) {
+    push @follow, _io_minute(
+        Azure::Monitor::Metrics::iso_utc($w0 + (10 + $i) * 60),
+        1, _io_cell(7, 9, 3, 5),
+    );
+}
+my $pair = Azure::Monitor::Metrics::diskio_interval_rows([@vary, @follow], 10);
+is(scalar(@$pair), 2, 'adjacent intervals stay separate');
+is($pair->[1]{time}, '2026-12-11T20:10:00Z', 'the next interval starts on its boundary');
+is($pair->[0]{cells}[0]{readOperations}, 20, 'the first interval keeps its average');
+is($pair->[1]{cells}[0]{readOperations}, 7, 'the next interval keeps its own average');
+
+my @gap = @vary;
+splice @gap, 7, 1;
+my $gapped = Azure::Monitor::Metrics::diskio_interval_rows(\@gap, 10);
+ok(!$gapped->[0]{ready}, 'a missing minute keeps the interval unready');
+is($gapped->[0]{cells}[0]{readOperations}, 170 / 9, 'a missing minute is not averaged as zero');
+is($gapped->[0]{cells}[0]{readTotal}, 48000, 'the byte total skips the missing minute');
+
+my $open_at = Azure::Monitor::Metrics::stamp_epoch('2026-12-11T20:12:00Z');
+my $waiting = Azure::Monitor::Metrics::rows_to_emit(
+    $gapped, now => $open_at, follow => 1, ready => sub { $_[0]{ready} },
+);
+is(scalar(@$waiting), 0, 'an open interval waits on its last minute');
+my $aged_at = Azure::Monitor::Metrics::stamp_epoch('2026-12-11T20:14:00Z');
+my $aged = Azure::Monitor::Metrics::rows_to_emit(
+    $gapped, now => $aged_at, follow => 1, ready => sub { $_[0]{ready} },
+);
+is($aged->[0]{time}, '2026-12-11T20:00:00Z', 'the interval prints once its end ages out');
+is($aged->[0]{cells}[0]{readTotal}, 48000, 'the forced interval still skips the gap');
+
+my $soon = Azure::Monitor::Metrics::stamp_epoch('2026-12-11T20:10:30Z');
+my $closed = Azure::Monitor::Metrics::rows_to_emit(
+    $full, now => $soon, follow => 1, ready => sub { $_[0]{ready} },
+);
+is($closed->[0]{time}, '2026-12-11T20:00:00Z', 'a complete interval prints while it is still young');
+
+my $mid = Azure::Monitor::Metrics::diskio_interval_rows([
+    _io_minute('2026-12-11T20:07:00Z', 1, _io_cell(4, 0, 1, 0)),
+], 10);
+is($mid->[0]{time}, '2026-12-11T20:00:00Z', 'a minute floors to the epoch interval');
+is($mid->[0]{hold}, '2026-12-11T20:09:00Z', 'the floored interval still ends on its boundary');
+ok(!$mid->[0]{ready}, 'one minute does not complete a ten minute interval');
+is($mid->[0]{cells}[0]{readTotal}, 60, 'one published minute is rate times 60');
+
+my $one = Azure::Monitor::Metrics::diskio_interval_rows(
+    Azure::Monitor::Metrics::diskio_rows($kept), 1);
+is($one->[0]{cells}[0]{readTotal}, 600, 'one minute of read bytes is the rate times 60');
+is($one->[1]{cells}[0]{readTotal}, 1200, 'the next minute has its own byte total');
+is($one->[1]{cells}[1]{writeTotal}, 3600, 'each disk totals its own bytes');
+is($one->[0]{span}, 1, 'a one minute interval records span 1');
+
+my $duo = Azure::Monitor::Metrics::diskio_interval_rows([
+    _io_minute($t1, 1, _io_cell(1, 0, 10, 0), _io_cell(5, 0, 50, 0)),
+    _io_minute($t2, 1, _io_cell(3, 0, 30, 0), _io_cell(7, 0, 70, 0)),
+], 2);
+is(scalar(@$duo), 1, 'two minutes share one two-minute interval');
+is($duo->[0]{cells}[0]{readOperations}, 2, 'the first disk is averaged on its own');
+is($duo->[0]{cells}[1]{readOperations}, 6, 'the second disk is averaged on its own');
+is($duo->[0]{cells}[1]{readTotal}, 7200, 'the second disk totals its own bytes');
+
+my $shot = Azure::Monitor::Metrics::diskio_interval_report($report, $one);
+is($shot->{interval}, 'PT1M', 'one-shot json interval stays PT1M');
+is($shot->{grain}, 'PT1M', 'json grain stays one minute');
+is($shot->{disks}[0]{samples}[1]{readTotal}, 1200, 'json keeps the read total');
+is($shot->{disks}[1]{samples}[1]{writeTotal}, 3600, 'json keeps the write total');
+ok(!exists $shot->{disks}[0]{samples}[0]{ready}, 'json omits readiness');
+
+my $bucket_doc = Azure::Monitor::Metrics::diskio_interval_report(
+    {
+        minutes => 11, interval => 'PT1M', vm => 'vm1', resourceGroup => 'rg',
+        disks => [ { name => 'os1', role => 'os' } ],
+    },
+    $full,
+);
+is($bucket_doc->{interval}, 'PT10M', 'json interval is the printed span');
+is($bucket_doc->{span}, 10, 'json records the span');
+is($bucket_doc->{disks}[0]{samples}[0]{readOperations}, 20, 'json rate is the average');
+is($bucket_doc->{disks}[0]{samples}[0]{readTotal}, 60000, 'json byte total is the interval sum');
+
+my $cols = Azure::Monitor::Metrics::format_diskio_columns({
+    disks => [ { name => 'os1', role => 'os' } ],
+});
+like($cols, qr/rB\/s  wB\/s    rB    wB/, 'column header names rB and wB');
+my $iline = Azure::Monitor::Metrics::format_diskio_line(
+    { disks => [ { name => 'os1', role => 'os' } ] }, $full->[0]);
+like($iline, qr/^20:00:00 /, 'interval line is stamped with the start');
+like($iline, qr/60000/, 'interval line shows the read bytes');
 
 my $bin = "$FindBin::Bin/../bin/azcli";
 sub run_cli {

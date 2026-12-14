@@ -641,18 +641,28 @@ A subnet or NSG in another resource group is included.
 
 ## vm diskio
 
-Prints each closed minute of host disk IO for one VM.
-Each line is that minute's average
+Prints host disk IO for one VM.
+With no
+*minutes*
+argument each closed minute is one line, and the command exits.
+A positive
+*minutes*
+prints one line per N minutes, aligned to the UTC epoch, and repeats every N minutes.
+`HH:MM:SS`
+is the UTC start of that interval.
+Each line averages the closed one-minute samples in the interval:
 `r/s`,
 `w/s`,
 `rB/s`,
 and
 `wB/s`
 for every managed disk.
-The clock at the left,
-`HH:MM:SS`,
-is the UTC minute the IO happened.
-A date line and the column header are printed for the first minute of each UTC day.
+`rB`
+and
+`wB`
+are the bytes read and written in the interval.
+Those totals are the byte rate times 60, summed across the minutes that published a rate.
+A date line and the column header are printed for the first interval of each UTC day.
 Each column is five characters.
 A value past 99999 is scaled by thousands
 `(k)`,
@@ -664,16 +674,11 @@ or trillions
 `(T)`.
 The rates are Azure Monitor disk metrics at grain
 `PT1M`.
-With no
-*minutes*
-argument the command prints the closed minutes in the current window and exits.
-A positive
-*minutes*
-repeats every N minutes.
-Each repeat loads the minutes since the previous ask, plus overlap for metrics that arrive late, and prints each closed minute once.
-A minute that is still missing a rate stays unprinted while the next ask will still include it.
+Each repeat loads the minutes since the previous ask, plus overlap for metrics that arrive late, and prints each finished interval once.
+An interval that is still missing a minute stays unprinted while the end of that interval is new enough that the next ask will still include it.
 A zero is a published average of zero.
-A dash is a rate that was still empty when the minute had to be printed.
+A dash is a value that was still empty when the interval had to be printed.
+A minute that never published a rate is left out of the average and out of the byte total.
 
 ## vm vmstat
 
@@ -684,9 +689,12 @@ A date line and the column header are printed for the first minute of each UTC d
 Columns are
 `Percentage CPU`,
 available memory bytes, and the same four disk rates summed across the VM's disks.
-The minutes argument matches
-*vm diskio*:
-no argument prints the window once, and a positive number repeats every N minutes, printing each closed minute once.
+With no
+*minutes*
+argument the command prints the closed minutes in the current window and exits.
+A positive
+*minutes*
+repeats every N minutes and prints each closed minute once.
 A row waits while CPU, memory, or a disk rate for that minute is still empty and the next ask will still include it.
 A dash means that series was still empty when the row was printed.
 The VM can still be running.

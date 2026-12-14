@@ -271,6 +271,8 @@ sub vmstat_report {
 # Minutes still missing a rate stay out while the next poll can see them.
 # $rows are in time order. follow is true when another poll will run.
 # ready returns true when the row is complete enough to print.
+# Freshness uses hold when the row names the minute that must age out
+# (the last minute of an interval). Otherwise it uses time.
 sub rows_to_emit {
     my ($rows, %o) = @_;
     my $after = $o{after} // '';
@@ -286,7 +288,9 @@ sub rows_to_emit {
         my $t = $row->{time} // '';
         next if $t eq '';
         next if $after ne '' && ($t le $after);
-        my $epoch = stamp_epoch($t);
+        my $stamp = $row->{hold};
+        $stamp = $t unless defined $stamp && $stamp ne '';
+        my $epoch = stamp_epoch($stamp);
         my $fresh = defined $epoch && $epoch >= $cut;
         if ($o{follow} && !$ready->($row) && $fresh) {
             last;
@@ -321,6 +325,102 @@ sub diskio_rows {
     return \@rows;
 }
 
+sub _defined_num {
+    my ($v) = @_;
+    return defined $v && $v ne '';
+}
+
+sub _mean {
+    my ($vals) = @_;
+    return undef unless ref $vals eq 'ARRAY' && @$vals;
+    my $sum = 0;
+    $sum += $_ for @$vals;
+    return $sum / @$vals;
+}
+
+# Bytes in the interval are the per-minute rate times 60, summed.
+# Minutes with no published rate are left out.
+sub _byte_total {
+    my ($vals) = @_;
+    return undef unless ref $vals eq 'ARRAY' && @$vals;
+    my $sum = 0;
+    $sum += $_ * 60 for @$vals;
+    return $sum;
+}
+
+# One row per span minutes, aligned to the unix epoch. span 1 is one
+# minute. Rates are the average of minutes that published a value.
+# readTotal and writeTotal are bytes over those minutes.
+# ready is true only when every minute in the window is present and ready.
+# hold is the last minute of the window, for rows_to_emit freshness.
+sub diskio_interval_rows {
+    my ($rows, $span) = @_;
+    $span = 1 unless defined $span && $span =~ /\A[1-9]\d*\z/;
+    my $width = $span * 60;
+    my %win;
+    for my $row (@{ $rows // [] }) {
+        next unless ref $row eq 'HASH';
+        my $epoch = stamp_epoch($row->{time});
+        next unless defined $epoch;
+        my $start = iso_utc($epoch - ($epoch % $width));
+        $win{$start}{ $row->{time} } = $row;
+    }
+    my @out;
+    for my $start (sort keys %win) {
+        my $start_epoch = stamp_epoch($start);
+        my @expect;
+        for my $i (0 .. $span - 1) {
+            push @expect, iso_utc($start_epoch + $i * 60);
+        }
+        my $ndisks = 0;
+        for my $t (@expect) {
+            my $minute = $win{$start}{$t};
+            next unless $minute && ref $minute->{cells} eq 'ARRAY';
+            my $n = @{ $minute->{cells} };
+            $ndisks = $n if $n > $ndisks;
+        }
+        my $ready = $ndisks > 0 ? 1 : 0;
+        for my $t (@expect) {
+            my $minute = $win{$start}{$t};
+            if (!$minute || !$minute->{ready}) {
+                $ready = 0;
+                last;
+            }
+        }
+        my @cells;
+        for my $i (0 .. $ndisks - 1) {
+            my %got;
+            for my $field (qw(readOperations writeOperations readBytes writeBytes)) {
+                my @vals;
+                for my $t (@expect) {
+                    my $minute = $win{$start}{$t};
+                    next unless $minute && ref $minute->{cells} eq 'ARRAY';
+                    my $cell = $minute->{cells}[$i];
+                    next unless ref $cell eq 'HASH' && _defined_num($cell->{$field});
+                    push @vals, $cell->{$field};
+                }
+                $got{$field} = \@vals;
+            }
+            push @cells, {
+                readOperations => _mean($got{readOperations}),
+                writeOperations => _mean($got{writeOperations}),
+                readBytes => _mean($got{readBytes}),
+                writeBytes => _mean($got{writeBytes}),
+                readTotal => _byte_total($got{readBytes}),
+                writeTotal => _byte_total($got{writeBytes}),
+            };
+        }
+        push @out, {
+            time  => $start,
+            hold  => $expect[-1],
+            ready => $ready,
+            span  => $span,
+            cells => \@cells,
+        };
+    }
+    return \@out;
+}
+
 sub vmstat_sample_ready {
     my ($sample) = @_;
     return 0 unless ref $sample eq 'HASH' && $sample->{disksReady};
@@ -349,6 +449,58 @@ sub disk_report_rows {
     return {
         minutes       => $report->{minutes},
         interval      => $report->{interval},
+        vm            => $report->{vm} // '',
+        resourceGroup => $report->{resourceGroup} // '',
+        disks         => \@disks,
+    };
+}
+
+# JSON for interval rows. interval is the printed span. grain stays PT1M.
+# Rates on each sample are the window averages. readTotal and writeTotal
+# are bytes in the window.
+sub diskio_interval_report {
+    my ($report, $rows) = @_;
+    my $span = 1;
+    for my $row (@{ $rows // [] }) {
+        next unless ref $row eq 'HASH';
+        my $n = $row->{span};
+        if (defined $n && $n =~ /\A[1-9]\d*\z/) {
+            $span = $n + 0;
+            last;
+        }
+    }
+    my $src = $report->{disks} // [];
+    my @disks;
+    for my $i (0 .. $#$src) {
+        my $disk = $src->[$i];
+        next unless ref $disk eq 'HASH';
+        my @samples;
+        for my $row (@{ $rows // [] }) {
+            next unless ref $row eq 'HASH';
+            my $cell = {};
+            $cell = $row->{cells}[$i] if ref $row->{cells} eq 'ARRAY' && ref $row->{cells}[$i] eq 'HASH';
+            push @samples, {
+                time            => $row->{time},
+                readOperations  => $cell->{readOperations},
+                writeOperations => $cell->{writeOperations},
+                readBytes       => $cell->{readBytes},
+                writeBytes      => $cell->{writeBytes},
+                readTotal       => $cell->{readTotal},
+                writeTotal      => $cell->{writeTotal},
+            };
+        }
+        push @disks, {
+            name    => $disk->{name} // '',
+            role    => $disk->{role} // '',
+            lun     => $disk->{lun},
+            samples => \@samples,
+        };
+    }
+    return {
+        minutes       => $report->{minutes},
+        interval      => 'PT' . $span . 'M',
+        grain         => 'PT1M',
+        span          => $span,
         vm            => $report->{vm} // '',
         resourceGroup => $report->{resourceGroup} // '',
         disks         => \@disks,
@@ -430,12 +582,17 @@ sub _fit_sig {
     return $whole;
 }
 
-# One disk is four 5-character columns: r/s w/s rB/s wB/s.
+# One disk is six 5-character columns: r/s w/s rB/s wB/s rB wB.
+sub _disk_head {
+    return sprintf('%5s %5s %5s %5s %5s %5s',
+        'r/s', 'w/s', 'rB/s', 'wB/s', 'rB', 'wB');
+}
+
 sub _disk_cells {
     my ($sample) = @_;
     $sample //= {};
     return join(' ', map { _fit5($sample->{$_}) } qw(
-        readOperations writeOperations readBytes writeBytes
+        readOperations writeOperations readBytes writeBytes readTotal writeTotal
     ));
 }
 
@@ -464,12 +621,14 @@ sub _day_banner {
 sub format_diskio_legend {
     my ($report) = @_;
     my @lines = (
-        "r/s   read operations/sec\n",
-        "w/s   write operations/sec\n",
-        "rB/s  read bytes/sec\n",
-        "wB/s  write bytes/sec\n",
+        "r/s   read operations/sec, average over the interval\n",
+        "w/s   write operations/sec, average over the interval\n",
+        "rB/s  read bytes/sec, average over the interval\n",
+        "wB/s  write bytes/sec, average over the interval\n",
+        "rB    read bytes in the interval\n",
+        "wB    write bytes in the interval\n",
         "scale k=1000 M=1e6 G=1e9 T=1e12, each column 5\n",
-        "time  HH:MM:SS UTC of that minute\n",
+        "time  HH:MM:SS UTC start of the interval\n",
         "\n",
         "Disk Key\n",
     );
@@ -491,7 +650,7 @@ sub format_diskio_columns {
         my $n = @nums + 1;
         my $cells = _disk_cells({});
         push @nums, _center($n, length($cells));
-        push @heads, sprintf('%5s %5s %5s %5s', 'r/s', 'w/s', 'rB/s', 'wB/s');
+        push @heads, _disk_head();
     }
     my $pad = ' ' x length(_time_prefix('2000-01-01T00:00:00Z'));
     my @lines = ("Disks:\n");
@@ -503,7 +662,7 @@ sub format_diskio_columns {
 sub format_diskio_line {
     my ($report, $row) = @_;
     if (!ref $row) {
-        my $rows = diskio_rows($report);
+        my $rows = diskio_interval_rows(diskio_rows($report), 1);
         $row = @$rows ? $rows->[-1] : undef;
     }
     $row //= { time => '', cells => [] };
@@ -530,7 +689,8 @@ sub format_diskio_rows {
 
 sub format_diskio_text {
     my ($report) = @_;
-    my ($text) = format_diskio_rows($report, diskio_rows($report), '');
+    my ($text) = format_diskio_rows(
+        $report, diskio_interval_rows(diskio_rows($report), 1), '');
     return format_diskio_legend($report) . $text;
 }
 
