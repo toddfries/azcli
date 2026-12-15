@@ -217,9 +217,10 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
                     # --include is public,private,prefix,vm,vng,fw,nat,lb,appgw,pe,bastion.
                     # A row is kept when it matches any named designation.
   azcli inventory updates [--sub ID] [--location LOC] [--rg RG] [--name VM]
+                    [--class critical|security|other]
                     [--format json|text]
                     # Latest Update Manager assessment. One pending update per line.
-                    # CLASS is critical, security, or other. Does not start a scan.
+                    # --class keeps that bucket. Does not start a scan.
   azcli disk list|get|create|delete|grant-access|revoke-access|upload|download
   azcli snapshot list|get|create|delete|download
                     # disk snapshot (Microsoft.Compute/snapshots), not vm restorepoint
@@ -2025,9 +2026,9 @@ sub cmd_inventory {
 }
 
 sub _inventory_opts {
-    my ($args) = @_;
+    my ($args, @extra) = @_;
     my $o = opts($args,
-        spec     => [qw(sub=s location=s rg=s name=s format=s)],
+        spec     => [qw(sub=s location=s rg=s name=s format=s), @extra],
         init     => { format => 'json' },
         need     => ['sub'],
         defaults => { sub => default_sub() },
@@ -2105,12 +2106,18 @@ sub inventory_ip {
 }
 
 sub inventory_updates {
-    my $o = _inventory_opts(\@_);
+    my $o = _inventory_opts(\@_, 'class=s');
+    my $class = eval { Azure::Inventory::Updates::class_filter($o->{class}) };
+    if ($@) {
+        warn "invalid --class '" . ($o->{class} // '') . "' (critical|security|other)\n";
+        exit 2;
+    }
     local $Azure::ResourceGraph::API = Azure::Opts::api_pin(
         $Azure::ResourceGraph::API, $o->{'api-version'});
     my $report = eval {
         Azure::Inventory::Updates::walk_updates(token(), $o->{sub},
             location => $o->{location}, rg => $o->{rg}, name => $o->{name},
+            class => $class,
             api => $Azure::ResourceGraph::API);
     };
     if ($@) {

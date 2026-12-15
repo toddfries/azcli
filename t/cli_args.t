@@ -65,6 +65,7 @@ sub run_cli {
     like($out, qr/inventory oslevel/, 'help mentions inventory oslevel');
     like($out, qr/inventory ip/, 'help mentions inventory ip');
     like($out, qr/inventory updates/, 'help mentions inventory updates');
+    like($out, qr/--class critical\|security\|other/, 'help mentions update class');
     like($out, qr/nsg rule/, 'help mentions nsg rules');
     like($out, qr/subnet list/, 'help mentions subnet');
     like($out, qr/storage blob/, 'help mentions blob storage');

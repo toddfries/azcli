@@ -13,8 +13,9 @@ query: patchassessmentresources | where type =~ 'microsoft.compute/virtualmachin
 # Definition, Update Rollup, Updates, and Linux Others are other.
 # properties.patchName, kbId or Kbid, version, rebootRequired, lastModifiedDateTime, publishedDateTime.
 # A VM with no pending row was not in the latest assessment index.
-azcli inventory updates [--sub ID] [--location LOC] [--rg RG] [--name VM] [--format json|text]
+azcli inventory updates [--sub ID] [--location LOC] [--rg RG] [--name VM] [--class critical|security|other] [--format json|text]
 # no filter lists the subscription. Filters run after the query returns.
+# --class keeps that bucket. Case is ignored. A vendor string is rejected.
 # text: VM RG LOCATION CLASS UPDATE KB VERSION REBOOT ASSESSED
 # json also has classification and published.
 src: https://learn.microsoft.com/en-us/azure/update-manager/query-logs

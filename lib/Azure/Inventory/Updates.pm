@@ -59,6 +59,16 @@ sub class_bucket {
     return 'other';
 }
 
+# --class filter. Omitted means every bucket. The value is the bucket name.
+sub class_filter {
+    my ($v) = @_;
+    return '' unless defined $v;
+    my $c = lc $v;
+    $c =~ s/\A\s+|\s+\z//g;
+    croak "invalid class '$v'\n" unless $c =~ /\A(critical|security|other)\z/;
+    return $c;
+}
+
 sub _classification_text {
     my ($v) = @_;
     return join(', ', _class_list($v));
@@ -134,11 +144,13 @@ sub _keep {
     my $loc = _norm_loc($opt{location});
     my $rg = lc($opt{rg} // '');
     my $name = lc($opt{name} // '');
+    my $class = class_filter($opt{class});
     return [ grep {
         ref $_ eq 'HASH'
             && ($loc eq '' || _norm_loc($_->{location}) eq $loc)
             && ($rg eq '' || lc($_->{resourceGroup} // '') eq $rg)
             && ($name eq '' || lc($_->{vm} // '') eq $name)
+            && ($class eq '' || ($_->{class} // '') eq $class)
     } @{ $rows // [] } ];
 }
 

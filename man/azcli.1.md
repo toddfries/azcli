@@ -175,6 +175,7 @@ AZCLI(1) - General Commands Manual
 \[**--location**&nbsp;*region*]
 \[**--rg**&nbsp;*name*]
 \[**--name**&nbsp;*vm*]
+\[**--class**&nbsp;*critical|security|other*]
 \[**--format**&nbsp;*json|text*]  
 **azcli**
 **inventory&nbsp;ip**
@@ -596,6 +597,13 @@ It does not start a new scan and it does not install updates.
 A virtual machine with no pending update in that assessment is omitted.
 An Azure Arc machine is omitted.
 With no filter every pending update in the subscription is listed.
+**--class**
+keeps one bucket:
+`critical`,
+`security`,
+or
+`other`.
+The match ignores case.
 **--location**,
 **--rg**,
 and

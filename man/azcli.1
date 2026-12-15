@@ -174,6 +174,7 @@
 .Op Fl -location Ar region
 .Op Fl -rg Ar name
 .Op Fl -name Ar vm
+.Op Fl -class Ar critical|security|other
 .Op Fl -format Ar json|text
 .Nm
 .Cm inventory ip
@@ -548,6 +549,13 @@ It does not start a new scan and it does not install updates.
 A virtual machine with no pending update in that assessment is omitted.
 An Azure Arc machine is omitted.
 With no filter every pending update in the subscription is listed.
+.Fl -class
+keeps one bucket:
+.Li critical ,
+.Li security ,
+or
+.Li other .
+The match ignores case.
 .Fl -location ,
 .Fl -rg ,
 and

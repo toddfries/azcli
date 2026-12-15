@@ -101,6 +101,23 @@ is(scalar @other, 0, 'other vm is filtered');
 my $region = Azure::Inventory::Updates::updates_report($sub, $items, location => 'eastus2');
 is($region->{count}, 3, 'location match ignores spaces and case');
 
+my $sec = Azure::Inventory::Updates::updates_report($sub, $items, class => 'security');
+is($sec->{count}, 1, 'class security keeps one row');
+is($sec->{updates}[0]{vm}, 'db1', 'class security is the package row');
+is($sec->{updates}[0]{class}, 'security', 'kept bucket is security');
+
+my $crit = Azure::Inventory::Updates::updates_report($sub, $items, class => 'CRITICAL');
+is($crit->{count}, 1, 'class match ignores case');
+is($crit->{updates}[0]{kb}, '5000001', 'critical row is the windows update');
+
+my $named = Azure::Inventory::Updates::updates_report($sub, $items,
+    name => 'web1', class => 'other');
+is($named->{count}, 1, 'class and name both apply');
+is($named->{updates}[0]{kb}, '2267602', 'other row on that vm');
+
+eval { Azure::Inventory::Updates::updates_report($sub, $items, class => 'Definition Updates') };
+like($@, qr/invalid class/, 'vendor string is not a class filter');
+
 my $text = Azure::Inventory::Updates::format_updates_text($report);
 like($text, qr/^updates  3/, 'text count');
 like($text, qr/\bcritical\b/, 'text names critical');
@@ -167,6 +184,25 @@ my $bin = "$FindBin::Bin/../bin/azcli";
     isnt($rc, 0, 'bad format fails');
     like($out, qr/invalid --format/, 'format names text and json');
     unlike($out, qr/ResourceGraph/, 'bad format does not call Azure');
+}
+
+{
+    my $cmd = join(' ', map { quotemeta($_) } $bin,
+        'inventory', 'updates', '--class', 'Definition Updates', '--sub', $sub);
+    my $out = `$cmd 2>&1`;
+    my $rc = $? >> 8;
+    isnt($rc, 0, 'bad class fails');
+    like($out, qr/invalid --class/, 'class names the three buckets');
+    unlike($out, qr/ResourceGraph/, 'bad class does not call Azure');
+}
+
+{
+    my $cmd = join(' ', map { quotemeta($_) } $bin,
+        'inventory', 'software', '--class', 'security', '--sub', $sub);
+    my $out = `$cmd 2>&1`;
+    my $rc = $? >> 8;
+    isnt($rc, 0, 'software rejects --class');
+    unlike($out, qr/ResourceGraph/, 'software --class does not call Azure');
 }
 
 done_testing();
