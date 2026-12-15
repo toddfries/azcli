@@ -142,6 +142,8 @@ my $calls = 0;
 }
 is_deeply($bodies[0]{subscriptions}, [$sub], 'query is one subscription');
 is($bodies[0]{query}, $Azure::Inventory::Updates::QUERY, 'query text is the fixed assessment');
+is($bodies[0]{options}{resultFormat}, 'objectArray', 'resultFormat is objectArray');
+isnt($bodies[0]{options}{resultFormat}, 'object', 'resultFormat object is rejected by Azure');
 ok(!exists $bodies[0]{options}{'$skipToken'}, 'first page has no skip token');
 is($bodies[1]{options}{'$skipToken'}, 'page2', 'second page sends the token');
 

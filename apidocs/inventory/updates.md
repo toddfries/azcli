@@ -2,7 +2,8 @@
 # Latest Update Manager assessment. Does not start a scan and does not install.
 # Resource Graph query POST, read-only. API 2021-03-01.
 # https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01
-# body.subscriptions is the one subscription. options.resultFormat is object.
+# body.subscriptions is the one subscription. options.resultFormat is objectArray.
+# The value "object" is rejected: 400 RequestDeserializationFailure.
 # $skipToken is followed until empty. A repeated token is an error.
 query: patchassessmentresources | where type =~ 'microsoft.compute/virtualmachines/patchassessmentresults/softwarepatches' | project id, name, location, resourceGroup, properties
 # One row per pending update on a Microsoft.Compute virtual machine.

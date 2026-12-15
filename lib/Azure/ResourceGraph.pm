@@ -69,7 +69,7 @@ sub query {
     for my $page (1 .. $PAGE_LIMIT) {
         my $options = {
             '$top' => $TOP,
-            resultFormat => 'object',
+            resultFormat => 'objectArray',
         };
         $options->{'$skipToken'} = $skip if length $skip;
         my $res = Azure::Http::request(
