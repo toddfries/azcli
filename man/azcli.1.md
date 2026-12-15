@@ -170,6 +170,13 @@ AZCLI(1) - General Commands Manual
 \[**--name**&nbsp;*vm*]
 \[**--format**&nbsp;*json|text*]  
 **azcli**
+**inventory&nbsp;updates**
+\[**--sub**&nbsp;*id*]
+\[**--location**&nbsp;*region*]
+\[**--rg**&nbsp;*name*]
+\[**--name**&nbsp;*vm*]
+\[**--format**&nbsp;*json|text*]  
+**azcli**
 **inventory&nbsp;ip**
 \[**--sub**&nbsp;*id*]
 \[**--include**&nbsp;*list*]
@@ -568,6 +575,45 @@ A VM whose agent has not reported still appears, with
 and
 **osVersion**
 empty.
+
+## inventory updates
+
+Lists pending operating-system updates from the latest Azure Update Manager assessment.
+Windows and Linux use the same list.
+Each row is one update on one virtual machine.
+**class**
+is
+`critical`,
+`security`,
+or
+`other`.
+Critical is used when the vendor classification says critical.
+Security is used when it says security and not critical.
+Every other vendor classification, including definition updates and a Linux classification of Others, is
+`other`.
+The command reads the stored assessment.
+It does not start a new scan and it does not install updates.
+A virtual machine with no pending update in that assessment is omitted.
+An Azure Arc machine is omitted.
+With no filter every pending update in the subscription is listed.
+**--location**,
+**--rg**,
+and
+**--name**
+narrow that list the same way as
+**inventory software**.
+Text columns are
+**VM**,
+**RG**,
+**LOCATION**,
+**CLASS**,
+**UPDATE**,
+**KB**,
+**VERSION**,
+**REBOOT**,
+and
+**ASSESSED**.
+JSON also includes the vendor classification string and the vendor published time.
 
 ## inventory ip
 

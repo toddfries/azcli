@@ -21,6 +21,7 @@ use lib "$FindBin::Bin/../lib";
 use Test::More;
 use Azure::Http;
 use Azure::Network::NIC;
+use HTTP::Response;
 
 # reset
 {
@@ -88,6 +89,29 @@ use Azure::Network::NIC;
         Azure::Http::request(method => 'POST', url => $good, token => 't', body => {});
     };
     like($@, qr/write blocked/, 'cost URL without read_query still needs --rw');
+    Azure::Http::enable_write(0);
+}
+
+# Resource Graph query is a read. It does not open the write gate for anything else.
+{
+    Azure::Http::enable_write(0);
+    delete $ENV{AZCLI_RW};
+    my $url = 'https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01';
+    ok(Azure::Http::graph_query_allowed('POST', $url), 'graph query URL allowed');
+    ok(!Azure::Http::graph_query_allowed('POST', 'https://example.invalid/x'), 'graph check rejects other hosts');
+    ok(!Azure::Http::graph_query_allowed('DELETE', $url), 'graph URL is not a delete pass');
+    ok(!Azure::Http::graph_query_allowed('POST', 'https://management.azure.com/providers/Microsoft.ResourceGraph/resources/extra'), 'graph path does not match a longer path');
+    eval {
+        Azure::Http::request(method => 'POST', url => $url, token => 't', body => {});
+    };
+    like($@, qr/write blocked/, 'graph URL without read_query still needs --rw');
+    local $Azure::Http::SEND = sub {
+        return HTTP::Response->new(200, 'OK', ['Content-Type' => 'application/json'], '{"data":[]}');
+    };
+    my $res = Azure::Http::request(
+        method => 'POST', url => $url, token => 't', body => { query => 'x' }, read_query => 1,
+    );
+    is_deeply($res, { data => [] }, 'graph read_query POST is allowed');
     Azure::Http::enable_write(0);
 }
 

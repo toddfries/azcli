@@ -49,7 +49,7 @@ Do not invent a different license text for new modules.
 - **Writes require an explicit opt-in** so a casual `azcli …` cannot create/update/delete by accident:
   - CLI global flag: `azcli --rw <command> …` (also `--read-write`)
   - Or env: `AZCLI_RW=1` (same effect for the process)
-  - Without that, any non-GET ARM call dies with a clear error from `Azure::Http`.
+  - Without that, a non-GET ARM call dies with a clear error from `Azure::Http`. The Cost Management query and the Resource Graph resources query are reads and are allowed without `--rw`.
   - Prefer dedicated commands (`vm power`, lab scripts) over raw `rest`; use `azcli --rw rest` only when you know the API.
   - Writes still need Azure RBAC (Contributor etc.); OAuth alone is not enough.
   - Never commit secrets, real tenant/sub IDs, or client resource names from write experiments.

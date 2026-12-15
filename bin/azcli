@@ -32,6 +32,8 @@ use Azure::Compute::Related;
 use Azure::Inventory::Https;
 use Azure::Inventory::Ip;
 use Azure::Inventory::Machine;
+use Azure::Inventory::Updates;
+use Azure::ResourceGraph;
 use Azure::Compute::RestorePoint;
 use Azure::Vmcli::Names;
 use Azure::Vmcli::State;
@@ -214,6 +216,10 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
                     # One address per line: NIC, VM, and every designation that fits.
                     # --include is public,private,prefix,vm,vng,fw,nat,lb,appgw,pe,bastion.
                     # A row is kept when it matches any named designation.
+  azcli inventory updates [--sub ID] [--location LOC] [--rg RG] [--name VM]
+                    [--format json|text]
+                    # Latest Update Manager assessment. One pending update per line.
+                    # CLASS is critical, security, or other. Does not start a scan.
   azcli disk list|get|create|delete|grant-access|revoke-access|upload|download
   azcli snapshot list|get|create|delete|download
                     # disk snapshot (Microsoft.Compute/snapshots), not vm restorepoint
@@ -2012,7 +2018,10 @@ sub cmd_inventory {
     if ($subcmd eq 'ip') {
         return inventory_ip(@_);
     }
-    die "usage: azcli inventory https|software|oslevel|ip ...\n";
+    if ($subcmd eq 'updates') {
+        return inventory_updates(@_);
+    }
+    die "usage: azcli inventory https|software|oslevel|ip|updates ...\n";
 }
 
 sub _inventory_opts {
@@ -2090,6 +2099,26 @@ sub inventory_ip {
     }
     if ($format eq 'text') {
         print Azure::Inventory::Ip::format_ip_text($report);
+        return;
+    }
+    out_json($report);
+}
+
+sub inventory_updates {
+    my $o = _inventory_opts(\@_);
+    local $Azure::ResourceGraph::API = Azure::Opts::api_pin(
+        $Azure::ResourceGraph::API, $o->{'api-version'});
+    my $report = eval {
+        Azure::Inventory::Updates::walk_updates(token(), $o->{sub},
+            location => $o->{location}, rg => $o->{rg}, name => $o->{name},
+            api => $Azure::ResourceGraph::API);
+    };
+    if ($@) {
+        warn "inventory updates failed: $@";
+        exit 1;
+    }
+    if ($o->{format} eq 'text') {
+        print Azure::Inventory::Updates::format_updates_text($report);
         return;
     }
     out_json($report);

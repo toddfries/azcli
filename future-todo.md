@@ -2,7 +2,7 @@
 
 Parked on purpose. Not a commitment to build.
 
-- Resource Graph (apidocs/arm/resource-graph.md). Parked. Not used for costing: `cost total` reads the ARM resources list, and `cost compare` reads Microsoft.CostManagement/query. Graph is a cross-subscription Kusto index of resources and is not a client yet.
+- A general Resource Graph command (`azcli graph query`) is still parked. `inventory updates` already runs one fixed query against `patchassessmentresources`. Costing does not use this index: `cost total` reads the ARM resources list, and `cost compare` reads Microsoft.CostManagement/query.
 - Effective NSG on a NIC (applied rules, not the NSG document).
 - Optional NSG compare mode that treats paired regional CIDRs as equal. Offered once; not requested.
 - `Azure::Arm::wait_lro` polls new disk, VM, network, and storage-account writes. Generic `rest` and `vm power` start/stop/deallocate/restart still return on HTTP 202. `vm power --action shutdown` and `vm restorepoint` keep their own polls.

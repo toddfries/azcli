@@ -169,6 +169,13 @@
 .Op Fl -name Ar vm
 .Op Fl -format Ar json|text
 .Nm
+.Cm inventory updates
+.Op Fl -sub Ar id
+.Op Fl -location Ar region
+.Op Fl -rg Ar name
+.Op Fl -name Ar vm
+.Op Fl -format Ar json|text
+.Nm
 .Cm inventory ip
 .Op Fl -sub Ar id
 .Op Fl -include Ar list
@@ -522,6 +529,43 @@ A VM whose agent has not reported still appears, with
 and
 .Sy osVersion
 empty.
+.Ss inventory updates
+Lists pending operating-system updates from the latest Azure Update Manager assessment.
+Windows and Linux use the same list.
+Each row is one update on one virtual machine.
+.Sy class
+is
+.Li critical ,
+.Li security ,
+or
+.Li other .
+Critical is used when the vendor classification says critical.
+Security is used when it says security and not critical.
+Every other vendor classification, including definition updates and a Linux classification of Others, is
+.Li other .
+The command reads the stored assessment.
+It does not start a new scan and it does not install updates.
+A virtual machine with no pending update in that assessment is omitted.
+An Azure Arc machine is omitted.
+With no filter every pending update in the subscription is listed.
+.Fl -location ,
+.Fl -rg ,
+and
+.Fl -name
+narrow that list the same way as
+.Cm inventory software .
+Text columns are
+.Sy VM ,
+.Sy RG ,
+.Sy LOCATION ,
+.Sy CLASS ,
+.Sy UPDATE ,
+.Sy KB ,
+.Sy VERSION ,
+.Sy REBOOT ,
+and
+.Sy ASSESSED .
+JSON also includes the vendor classification string and the vendor published time.
 .Ss inventory ip
 Lists each allocated address in the subscription, one per line.
 A private address comes from a NIC, a load balancer frontend, an
