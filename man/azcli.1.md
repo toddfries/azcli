@@ -31,7 +31,15 @@ AZCLI(1) - General Commands Manual
 **nsg&nbsp;get**
 **--sub**&nbsp;*id*
 **--rg**&nbsp;*name*
-**--name**&nbsp;*nsg*  
+**--name**&nbsp;*nsg*
+\[**--format**&nbsp;*json|text|git|csv*]
+\[**--include-default**]  
+**azcli**
+**group&nbsp;list**
+\[**--sub**&nbsp;*id*]  
+**azcli**
+**rg&nbsp;list**
+\[**--sub**&nbsp;*id*]  
 **azcli**
 **nsg&nbsp;compare**
 **--sub**&nbsp;*id*
@@ -429,6 +437,22 @@ adds
 on current subscriptions.
 This catalog is not the set of regions where resources already exist.
 
+## group
+
+**group**
+and
+**rg**
+are the same command.
+**list**
+is every resource group in the subscription.
+**get**
+reads one group.
+**create**
+and
+**delete**
+need
+**--rw**.
+
 ## nsg list
 
 Lists NSGs in a subscription
@@ -443,6 +467,25 @@ Filter with
 ## nsg get
 
 Fetches one NSG including security rules.
+**--format** *json*
+is the default and prints the ARM document, etag included.
+**--format** *text*
+prints a padded rule table for a person.
+**--format** *git*
+and
+**--format** *csv*
+print one stable row per custom rule, sorted by priority then name.
+Columns are kind, priority, name, direction, access, protocol, src\_port, dst\_port, src, dst, src\_asg, dst\_asg, and description.
+An empty description stays an empty field.
+Address and port lists are sorted.
+A single prefix and a one-element prefix list print the same cell.
+The git and csv renderings leave out etag, provisioning state, resource GUID, ARM ids, tags, and NIC or subnet associations, so an unchanged policy prints the same bytes.
+**--include-default**
+adds Azure's default rules with kind
+`default`.
+The git rendering starts with name, resource group, and location lines.
+csv is the header and the rows.
+azcli does not write the file.
 
 ## nsg compare
 

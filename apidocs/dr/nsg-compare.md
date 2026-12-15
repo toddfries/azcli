@@ -20,3 +20,7 @@ eastus rega. ↔ westus regb. + map PRIMARY-VNET-…=DR-VNET-…
 # READ-ONLY
 # cli gotcha
 --sub "$SUB" or omit --sub
+# nsg get --format git|csv is the stable rule table for a later diff.
+# It drops etag, provisioningState, resourceGuid, ids, tags, nics, and subnets.
+# etag is the PUT concurrency token. It is not a hash of the policy and not a local cache key.
+# text is padded. json remains the ARM document.

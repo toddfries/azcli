@@ -101,6 +101,7 @@ my %dispatch = (
     nic      => \&cmd_nic,
     vm       => \&cmd_vm,
     group    => \&Azure::Cli::Plane::cmd_group,
+    rg       => \&Azure::Cli::Plane::cmd_group,
     resource => \&Azure::Cli::Plane::cmd_resource,
     inventory => \&cmd_inventory,
     disk     => \&Azure::Cli::Plane::cmd_disk,
@@ -179,6 +180,8 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli location list [--sub ID] [--format json|text]
 
   azcli nsg list|get|compare|create|delete
+                    # nsg get --format json|text|git|csv [--include-default]
+                    # git and csv are a stable rule table. json is the ARM document.
   azcli nsg rule list|add|remove --rg RG --nsg NSG
   azcli nic list|get|create|delete
   azcli vm list|get|status|compare|nics|disks|resources|wait|power|restorepoint|create|diskio|vmstat ...
@@ -203,7 +206,8 @@ azcli — Azure ARM tooling (Perl)  [writes: $wmode]
   azcli --rw vm restorepoint [--sub ID] --rg NAME --name VM
                     [--collection NAME] [--timeout SECS] [--no-instant-access]
 
-  azcli group list|get|create|delete
+  azcli group|rg list|get|create|delete
+                    # rg is group. list is every resource group in the subscription.
   azcli resource list [--rg NAME] [--type TYPE|PREFIX] [--location LOC]
   azcli inventory https [--sub ID] [--format json|text]
   azcli inventory software [--sub ID] [--location LOC] [--rg RG] [--name VM]
@@ -430,13 +434,28 @@ sub nsg_list {
 
 sub nsg_get {
     my $o = opts(\@_,
-        spec     => [qw(sub=s rg=s name=s)],
+        spec     => [qw(sub=s rg=s name=s format=s include-default)],
+        init     => { format => 'json' },
         need     => [qw(sub rg name)],
         defaults => { sub => default_sub() },
     );
     my ($sub, $rg, $name) = @{$o}{qw(sub rg name)};
+    my $format = lc($o->{format} // 'json');
+    unless ($format =~ /^(json|text|git|csv)$/) {
+        die "invalid --format '$format' (json|text|git|csv)\n";
+    }
     local $Azure::Network::NSG::API = Azure::Opts::api_pin($Azure::Network::NSG::API, $o->{'api-version'});
-    out_json(Azure::Network::NSG::get(token(), $sub, $rg, $name));
+    my $nsg = Azure::Network::NSG::get(token(), $sub, $rg, $name);
+    if ($format eq 'json') {
+        out_json($nsg);
+        return;
+    }
+    print Azure::Network::NSG::render($nsg,
+        format => $format,
+        rg => $rg,
+        name => $name,
+        include_default => $o->{'include-default'} ? 1 : 0,
+    );
 }
 
 sub nsg_compare {

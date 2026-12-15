@@ -31,6 +31,14 @@
 .Fl -sub Ar id
 .Fl -rg Ar name
 .Fl -name Ar nsg
+.Op Fl -format Ar json|text|git|csv
+.Op Fl -include-default
+.Nm
+.Cm group list
+.Op Fl -sub Ar id
+.Nm
+.Cm rg list
+.Op Fl -sub Ar id
 .Nm
 .Cm nsg compare
 .Fl -sub Ar id
@@ -395,6 +403,20 @@ adds
 .Pa metadata.pairedRegion
 on current subscriptions.
 This catalog is not the set of regions where resources already exist.
+.Ss group
+.Cm group
+and
+.Cm rg
+are the same command.
+.Cm list
+is every resource group in the subscription.
+.Cm get
+reads one group.
+.Cm create
+and
+.Cm delete
+need
+.Fl -rw .
 .Ss nsg list
 Lists NSGs in a subscription
 .Pq slim JSON: name, location, resourceGroup, rule counts .
@@ -406,6 +428,25 @@ Filter with
 .Pq e.g. Li eastus .
 .Ss nsg get
 Fetches one NSG including security rules.
+.Fl -format Ar json
+is the default and prints the ARM document, etag included.
+.Fl -format Ar text
+prints a padded rule table for a person.
+.Fl -format Ar git
+and
+.Fl -format Ar csv
+print one stable row per custom rule, sorted by priority then name.
+Columns are kind, priority, name, direction, access, protocol, src_port, dst_port, src, dst, src_asg, dst_asg, and description.
+An empty description stays an empty field.
+Address and port lists are sorted.
+A single prefix and a one-element prefix list print the same cell.
+The git and csv renderings leave out etag, provisioning state, resource GUID, ARM ids, tags, and NIC or subnet associations, so an unchanged policy prints the same bytes.
+.Fl -include-default
+adds Azure's default rules with kind
+.Li default .
+The git rendering starts with name, resource group, and location lines.
+csv is the header and the rows.
+azcli does not write the file.
 .Ss nsg compare
 Lists all NSGs in
 .Fl -sub

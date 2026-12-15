@@ -17,6 +17,8 @@ use strict;
 use warnings;
 use Azure::Http;
 use Azure::Arm;
+use Azure::Diff::NSG;
+use Azure::Text;
 use Carp qw(croak);
 
 our $API = '2023-09-01';
@@ -129,6 +131,137 @@ sub slim_rule {
         destinationAddressPrefix => $p->{destinationAddressPrefix} // '',
         description => $p->{description} // '',
     };
+}
+
+our @POLICY_HEADER = qw(
+    kind priority name direction access protocol
+    src_port dst_port src dst src_asg dst_asg description
+);
+
+sub _policy_cell {
+    my ($items, $empty) = @_;
+    my @v = grep { defined $_ && length $_ } @{ $items // [] };
+    return $empty if !@v;
+    return join(',', @v);
+}
+
+# Custom rules, plus Azure default rules when include_default is set.
+# Volatile ARM fields stay off this table.
+sub policy_rows {
+    my ($nsg, %opt) = @_;
+    $nsg = {} unless ref $nsg eq 'HASH';
+    my $props = $nsg->{properties} // {};
+    my @rules;
+    for my $rule (@{ $props->{securityRules} // [] }) {
+        my $norm = Azure::Diff::NSG::normalize_rule($rule, keep_desc => 1);
+        next unless $norm;
+        $norm->{kind} = 'custom';
+        push @rules, $norm;
+    }
+    if ($opt{include_default}) {
+        for my $rule (@{ $props->{defaultSecurityRules} // [] }) {
+            my $norm = Azure::Diff::NSG::normalize_rule($rule, keep_desc => 1);
+            next unless $norm;
+            $norm->{kind} = 'default';
+            push @rules, $norm;
+        }
+    }
+    my @rows;
+    for my $norm (@{ Azure::Diff::NSG::sort_rules_by_priority(\@rules) }) {
+        push @rows, [
+            $norm->{kind} // '',
+            defined $norm->{priority} ? $norm->{priority} : '',
+            $norm->{name} // '',
+            $norm->{direction} // '',
+            $norm->{access} // '',
+            $norm->{protocol} // '',
+            _policy_cell($norm->{sourcePortRanges}, '*'),
+            _policy_cell($norm->{destinationPortRanges}, '*'),
+            _policy_cell($norm->{sourceAddressPrefixes}, '*'),
+            _policy_cell($norm->{destinationAddressPrefixes}, '*'),
+            _policy_cell($norm->{sourceAsgs}, ''),
+            _policy_cell($norm->{destAsgs}, ''),
+            $norm->{description} // '',
+        ];
+    }
+    return \@rows;
+}
+
+sub _git_field {
+    my ($v) = @_;
+    $v = '' unless defined $v;
+    $v =~ s/\\/\\\\/g;
+    $v =~ s/\t/\\t/g;
+    $v =~ s/\r/\\r/g;
+    $v =~ s/\n/\\n/g;
+    return $v;
+}
+
+sub _csv_field {
+    my ($v) = @_;
+    $v = '' unless defined $v;
+    $v = "$v";
+    if ($v =~ /[",\r\n]/) {
+        $v =~ s/"/""/g;
+        return qq{"$v"};
+    }
+    return $v;
+}
+
+sub _policy_rg {
+    my ($nsg, %opt) = @_;
+    return $opt{rg} if defined $opt{rg} && length $opt{rg};
+    my $id = ref $nsg eq 'HASH' ? ($nsg->{id} // '') : '';
+    return $1 if $id =~ m{/resourceGroups/([^/]+)/}i;
+    return '';
+}
+
+sub format_policy_text {
+    my ($nsg, %opt) = @_;
+    $nsg = {} unless ref $nsg eq 'HASH';
+    my $name = $nsg->{name} // $opt{name} // '';
+    my @lines = ("nsg $name");
+    push @lines, Azure::Text::table_lines(
+        header => [@POLICY_HEADER],
+        rows   => policy_rows($nsg, %opt),
+    );
+    return join("\n", @lines) . "\n";
+}
+
+sub format_policy_git {
+    my ($nsg, %opt) = @_;
+    $nsg = {} unless ref $nsg eq 'HASH';
+    my @lines = (
+        'name ' . _git_field($nsg->{name} // $opt{name} // ''),
+        'rg ' . _git_field(_policy_rg($nsg, %opt)),
+        'location ' . _git_field($nsg->{location} // ''),
+        join("\t", @POLICY_HEADER),
+    );
+    for my $row (@{ policy_rows($nsg, %opt) }) {
+        push @lines, join("\t", map { _git_field($_) } @$row);
+    }
+    return join("\n", @lines) . "\n";
+}
+
+sub format_policy_csv {
+    my ($nsg, %opt) = @_;
+    $nsg = {} unless ref $nsg eq 'HASH';
+    my @lines = (join(',', map { _csv_field($_) } @POLICY_HEADER));
+    for my $row (@{ policy_rows($nsg, %opt) }) {
+        push @lines, join(',', map { _csv_field($_) } @$row);
+    }
+    return join("\n", @lines) . "\n";
+}
+
+# json returns the same ARM object. The other formats are the rule table.
+sub render {
+    my ($nsg, %opt) = @_;
+    my $format = lc($opt{format} // 'json');
+    croak "invalid format '$format'\n" unless $format =~ /^(json|text|git|csv)$/;
+    return $nsg if $format eq 'json';
+    return format_policy_text($nsg, %opt) if $format eq 'text';
+    return format_policy_git($nsg, %opt) if $format eq 'git';
+    return format_policy_csv($nsg, %opt);
 }
 
 sub rules_from {
