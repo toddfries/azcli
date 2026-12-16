@@ -1,0 +1,161 @@
+#!/usr/bin/env perl
+
+# Copyright (c) 2026 Todd T. Fries <todd@fries.net>
+#
+# Permission to use, copy, modify, and distribute this software for any
+# purpose with or without fee is hereby granted, provided that the above
+# copyright notice and this permission notice appear in all copies.
+#
+# THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+# WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+# MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+# ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+# WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+# ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+# OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+# Walk every enabled subscription the login can see and write one git-stable
+# rule file per direction. Calls Azure::* in this process. Does not fork azcli.
+# Layout: <target>/t-<tenant>/rg-<resourcegroup>/nsg-<name>/<direction>.nsg
+
+package Nsg2Git;
+use strict;
+use warnings;
+use FindBin;
+use lib "$FindBin::Bin/../lib";
+use Azure::Auth;
+use Azure::Network::NSG;
+use Azure::Subs;
+use Carp qw(croak);
+use File::Path qw(make_path);
+use Getopt::Long qw(GetOptionsFromArray);
+
+sub _as_list {
+    my ($v) = @_;
+    return [] unless defined $v;
+    return $v if ref $v eq 'ARRAY';
+    return [$v] if ref $v eq 'HASH';
+    croak "expected a list of objects\n";
+}
+
+sub _seg {
+    my ($s) = @_;
+    $s = '' unless defined $s;
+    $s =~ s{[\\/]}{-}g;
+    $s =~ s/^\.+//;
+    croak "empty path segment\n" unless length $s;
+    return $s;
+}
+
+sub _rg_of {
+    my ($nsg) = @_;
+    my $id = ref $nsg eq 'HASH' ? ($nsg->{id} // '') : '';
+    return $1 if $id =~ m{/resourceGroups/([^/]+)/}i;
+    return '';
+}
+
+# One file per discovered direction. Inbound and Outbound are the usual names.
+# Any other direction string becomes its own file.
+sub write_nsg {
+    my (%o) = @_;
+    my $nsg = $o{nsg};
+    return [] unless ref $nsg eq 'HASH';
+    my $name = $nsg->{name} // '';
+    return [] unless length $name;
+    my $rg = _rg_of($nsg);
+    return [] unless length $rg;
+    my $rows = Azure::Network::NSG::policy_rows($nsg);
+    my %direction;
+    for my $row (@$rows) {
+        my $dir = $row->[3] // '';
+        next unless length $dir;
+        $direction{lc $dir} = $dir;
+    }
+    my @wrote;
+    for my $lc (sort keys %direction) {
+        my $rel = join('/',
+            't-' . _seg($o{tenant}),
+            'rg-' . _seg($rg),
+            'nsg-' . _seg($name),
+            _seg($lc) . '.nsg',
+        );
+        my $prev = $o{seen}{$rel};
+        if (defined $prev && $prev ne $o{sub}) {
+            croak "nsg2git path $rel already holds subscription $prev\n";
+        }
+        $o{seen}{$rel} = $o{sub};
+        my $text = Azure::Network::NSG::format_policy_git($nsg,
+            rg => $rg,
+            direction => $direction{$lc},
+        );
+        my $full = $o{dir} . '/' . $rel;
+        my $parent = $full;
+        $parent =~ s{/[^/]+\z}{};
+        make_path($parent);
+        open my $fh, '>', $full or croak "write $full: $!";
+        print $fh $text;
+        close $fh or croak "close $full: $!";
+        push @wrote, $rel;
+    }
+    return \@wrote;
+}
+
+sub run {
+    my (%o) = @_;
+    my $dir = $o{dir};
+    croak "target dir required\n" unless defined $dir && length $dir;
+    my $token_fn = $o{token} // \&Azure::Auth::get_access_token;
+    my $subs_fn = $o{list_subs} // \&Azure::Subs::list;
+    my $nsgs_fn = $o{list_nsgs} // \&Azure::Network::NSG::list_subscription;
+    my $token = $token_fn->();
+    my $subs = _as_list($subs_fn->($token));
+    my @files;
+    my %seen;
+    my %tenants;
+    my $used = 0;
+    my $skipped = 0;
+    for my $sub (@$subs) {
+        next unless ref $sub eq 'HASH';
+        my $sid = $sub->{subscriptionId} // '';
+        my $tenant = $sub->{tenantId} // '';
+        my $state = $sub->{state} // 'Enabled';
+        if (!length $sid || !length $tenant || $state =~ /^(Disabled|Deleted)$/i) {
+            $skipped++;
+            next;
+        }
+        $used++;
+        $tenants{$tenant} = 1;
+        my $nsgs = _as_list($nsgs_fn->($token, $sid));
+        for my $nsg (@$nsgs) {
+            push @files, @{ write_nsg(
+                dir => $dir,
+                tenant => $tenant,
+                sub => $sid,
+                nsg => $nsg,
+                seen => \%seen,
+            ) };
+        }
+    }
+    return {
+        files => \@files,
+        subscriptions => $used,
+        tenants => scalar keys %tenants,
+        skipped => $skipped,
+    };
+}
+
+sub main {
+    my (@argv) = @_;
+    my $dir;
+    my $ok = GetOptionsFromArray(\@argv, 'd=s' => \$dir);
+    die "usage: nsg2git -d targetdir\n" if !$ok || @argv || !defined $dir || !length $dir;
+    my $result = run(dir => $dir);
+    print "$_\n" for @{ $result->{files} };
+    printf STDERR "nsg2git: %d tenants, %d subscriptions, %d files\n",
+        $result->{tenants}, $result->{subscriptions}, scalar @{ $result->{files} };
+    return $result;
+}
+
+main(@ARGV) unless caller;
+
+1;

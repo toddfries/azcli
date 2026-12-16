@@ -237,7 +237,12 @@ sub format_policy_git {
         'location ' . _git_field($nsg->{location} // ''),
         join("\t", @POLICY_HEADER),
     );
-    for my $row (@{ policy_rows($nsg, %opt) }) {
+    my $rows = policy_rows($nsg, %opt);
+    if (defined $opt{direction} && length $opt{direction}) {
+        my $want = lc $opt{direction};
+        $rows = [ grep { lc($_->[3] // '') eq $want } @$rows ];
+    }
+    for my $row (@$rows) {
         push @lines, join("\t", map { _git_field($_) } @$row);
     }
     return join("\n", @lines) . "\n";
